@@ -105,3 +105,35 @@ def test_bitarray_results_match_sampler_v2_layout():
     rr = _bitarray_results(pubs, circuits, memory=True)
     assert set(rr[0].counts) <= {"00", "11"}
     assert len(rr[1].bitstrings) == 200 and all(len(s) == 3 for s in rr[1].bitstrings)
+
+
+def test_simulator_runs_are_not_saved(tmp_path, monkeypatch):
+    from qlab.cli import main
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path / "runs"))
+    assert main(["bell", "--seed", "1"]) == 0
+    assert not (tmp_path / "runs").exists()
+
+
+def test_hardware_runs_are_saved(tmp_path, monkeypatch):
+    import json
+
+    from qlab import cli
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path / "runs"))
+    hw = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult({"00": 3, "11": 1})], ["42"])
+    exp = X.bell()
+    path = cli._save(exp, hw, exp.analyze(hw))
+    assert path.parent == tmp_path / "runs"
+    data = json.loads(path.read_text())
+    assert data["job_ids"] == ["42"] and data["is_hardware"] is True
+
+
+def test_runs_dir_defaults_to_repo_root(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from qlab.cli import runs_dir
+
+    monkeypatch.delenv("QLAB_RUNS_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert runs_dir() == Path(__file__).resolve().parents[1] / "runs"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import datetime
@@ -20,7 +21,14 @@ from qlab.backends import (
     qi_provider,
 )
 
-RUNS_DIR = Path("runs")
+
+
+def runs_dir() -> Path:
+    """$QLAB_RUNS_DIR, else <repo>/runs for a source checkout, else ./runs."""
+    if env := os.environ.get("QLAB_RUNS_DIR"):
+        return Path(env)
+    root = Path(__file__).resolve().parents[2]
+    return root / "runs" if (root / "pyproject.toml").exists() else Path("runs")
 
 
 def _build(args) -> X.Experiment:
@@ -39,9 +47,10 @@ def _build(args) -> X.Experiment:
 
 
 def _save(exp: X.Experiment, ex: Execution, report: X.Report) -> Path:
-    RUNS_DIR.mkdir(exist_ok=True)
+    out_dir = runs_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = RUNS_DIR / f"{stamp}-{exp.name}-{re.sub(r'[^A-Za-z0-9_-]+', '_', ex.target)}.json"
+    path = out_dir / f"{stamp}-{exp.name}-{re.sub(r'[^A-Za-z0-9_-]+', '_', ex.target)}.json"
     path.write_text(json.dumps({
         "time": datetime.now().isoformat(timespec="seconds"),
         "experiment": exp.name,
