@@ -1,0 +1,22 @@
+{
+  "time": "2026-12-06T02:43:55",
+  "experiment": "bell",
+  "target": "qi:Tuna-9",
+  "backend": "Tuna-9",
+  "is_hardware": true,
+  "job_ids": [
+    "977526"
+  ],
+  "quantum_seconds": null,
+  "counts": [
+    {
+      "00": 1947,
+      "01": 144,
+      "10": 70,
+      "11": 1935
+    }
+  ],
+  "metrics": {
+    "p_correlated": 0.94775390625
+  }
+}

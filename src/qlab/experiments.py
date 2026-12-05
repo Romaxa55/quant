@@ -1,0 +1,152 @@
+"""Experiments: which circuits to run and how to read the counts."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from qiskit import QuantumCircuit
+
+from qlab import circuits as C
+from qlab.backends import Execution
+
+CLASSICAL_CHSH_BOUND = 2.0
+TSIRELSON_BOUND = 2 * math.sqrt(2)
+
+
+@dataclass
+class Report:
+    title: str
+    lines: list[str]
+    metrics: dict = field(default_factory=dict)
+
+
+@dataclass
+class Experiment:
+    name: str
+    circuits: list[QuantumCircuit]
+    analyze: Callable[[Execution], Report]
+    shots: int = 4096
+    memory: bool = False
+    tags: list[str] = field(default_factory=list)
+
+
+def _top(counts: dict[str, int], k: int = 8) -> list[str]:
+    n = sum(counts.values())
+    rows = sorted(counts.items(), key=lambda kv: -kv[1])[:k]
+    return [f"  {key}  {v:6d}  {v / n:6.1%}" for key, v in rows]
+
+
+def bell() -> Experiment:
+    def analyze(ex: Execution) -> Report:
+        r = ex.results[0]
+        p = (r.counts.get("00", 0) + r.counts.get("11", 0)) / r.shots
+        return Report(
+            "Bell state (|00> + |11>)/sqrt2",
+            [*_top(r.counts),
+             f"P(00) + P(11) = {p:.3f}  (ideal 1.000; the rest is hardware error)",
+             "Each qubit alone is a fair coin, yet the two always agree: that is entanglement."],
+            {"p_correlated": p},
+        )
+
+    return Experiment("bell", [C.bell()], analyze)
+
+
+def ghz(n: int) -> Experiment:
+    def analyze(ex: Execution) -> Report:
+        r = ex.results[0]
+        p = (r.counts.get("0" * n, 0) + r.counts.get("1" * n, 0)) / r.shots
+        return Report(
+            f"GHZ state on {n} qubits",
+            [*_top(r.counts),
+             f"P(0..0) + P(1..1) = {p:.3f}  (ideal 1.000; drops as the chain of CNOTs grows)"],
+            {"n": n, "p_ghz": p},
+        )
+
+    return Experiment(f"ghz{n}", [C.ghz(n)], analyze, tags=[f"n={n}"])
+
+
+def correlator(counts: dict[str, int]) -> float:
+    n = sum(counts.values())
+    return sum(v if key.count("1") % 2 == 0 else -v for key, v in counts.items()) / n
+
+
+def chsh() -> Experiment:
+    def analyze(ex: Execution) -> Report:
+        es, sig2 = [], []
+        for r in ex.results:
+            e = correlator(r.counts)
+            es.append(e)
+            sig2.append((1 - e * e) / r.shots)
+        s = es[0] + es[1] + es[2] - es[3]
+        sigma = math.sqrt(sum(sig2))
+        z = (s - CLASSICAL_CHSH_BOUND) / sigma if sigma > 0 else None
+        labels = ["E(a0,b0)", "E(a0,b1)", "E(a1,b0)", "E(a1,b1)"]
+        lines = [f"  {lab} = {e:+.3f}" for lab, e in zip(labels, es, strict=True)]
+        lines.append(f"S = {s:.3f} +- {sigma:.3f}   classical limit 2, quantum max {TSIRELSON_BOUND:.3f}")
+        if z is not None and z > 3:
+            lines.append(f"Bell inequality violated by {z:.1f} sigma: no local hidden-variable model explains this.")
+        else:
+            lines.append("No significant violation: noise ate the quantum correlations (or too few shots).")
+        return Report("CHSH Bell test", lines, {"E": es, "S": s, "sigma": sigma, "z": z})
+
+    return Experiment("chsh", C.chsh_set(), analyze)
+
+
+def grover(marked: str, iterations: int | None = None) -> Experiment:
+    n = len(marked)
+    k = C.grover_iterations(n) if iterations is None else iterations
+
+    def analyze(ex: Execution) -> Report:
+        r = ex.results[0]
+        p = r.counts.get(marked, 0) / r.shots
+        best = max(r.counts, key=r.counts.get)
+        ideal = C.grover_success_probability(n, k)
+        return Report(
+            f"Grover search for {marked} among {2 ** n} items, {k} iteration(s)",
+            [*_top(r.counts),
+             f"P(found {marked}) = {p:.3f}  (ideal {ideal:.3f}, random guess {1 / 2 ** n:.3f})",
+             f"Most frequent answer: {best} -> {'correct' if best == marked else 'wrong'}"],
+            {"marked": marked, "iterations": k, "p_success": p, "p_ideal": ideal, "best": best},
+        )
+
+    return Experiment(f"grover_{marked}", [C.grover(marked, k)], analyze, tags=[f"marked={marked}"])
+
+
+def von_neumann(bits: list[int]) -> list[int]:
+    """Debias i.i.d. bits: 01 -> 0, 10 -> 1, 00/11 dropped."""
+    return [a for a, b in zip(bits[0::2], bits[1::2]) if a != b]
+
+
+def qrng(nbytes: int, qubits: int = 4) -> Experiment:
+    if nbytes < 1 or qubits < 1:
+        raise ValueError("qrng needs --bytes >= 1 and --qubits >= 1")
+    need_bits = nbytes * 8
+    shots = math.ceil(need_bits * 4 * 1.3 / qubits)
+
+    def analyze(ex: Execution) -> Report:
+        rows = ex.results[0].bitstrings or []
+        streams = [[int(s[-1 - q]) for s in rows] for q in range(qubits)]
+        bias = [sum(st) / len(st) for st in streams]
+        out: list[int] = []
+        for st in streams:
+            out.extend(von_neumann(st))
+        got = len(out) // 8
+        data = bytes(
+            int("".join(map(str, out[i * 8:(i + 1) * 8])), 2) for i in range(min(got, nbytes))
+        )
+        source = "quantum hardware" if ex.is_hardware else "simulator (pseudo-random, for testing only)"
+        lines = [
+            f"Raw P(1) per qubit: " + ", ".join(f"q{q}={b:.3f}" for q, b in enumerate(bias)),
+            f"After von Neumann debiasing: {len(out)} bits -> {len(data)} bytes",
+            f"Source: {source}",
+            f"Random bytes (hex): {data.hex()}",
+        ]
+        if len(data) < nbytes:
+            lines.append(f"Got {len(data)} of {nbytes} requested bytes; rerun with more --bytes headroom.")
+        return Report("Quantum random number generator", lines,
+                      {"bias": bias, "hex": data.hex(), "source": source})
+
+    return Experiment(f"qrng{nbytes}", [C.qrng(qubits)], analyze, shots=shots, memory=True,
+                      tags=[f"bytes={nbytes}"])

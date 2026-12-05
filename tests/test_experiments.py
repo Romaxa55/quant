@@ -1,0 +1,107 @@
+import math
+
+import pytest
+
+from qlab import circuits as C
+from qlab import experiments as X
+from qlab.backends import Execution, RunResult, TargetError, make_target
+
+SEED = 1234
+
+
+def run(exp: X.Experiment, target: str = "ideal", shots: int | None = None) -> X.Report:
+    t = make_target(target, seed=SEED)
+    ex = t.run(exp.circuits, shots or exp.shots, memory=exp.memory)
+    return exp.analyze(ex)
+
+
+def test_bell_only_correlated_outcomes():
+    rep = run(X.bell())
+    assert rep.metrics["p_correlated"] == 1.0
+
+
+def test_ghz_all_zero_or_all_one():
+    rep = run(X.ghz(5))
+    assert rep.metrics["p_ghz"] == 1.0
+
+
+def test_chsh_reaches_tsirelson_bound_on_ideal_simulator():
+    rep = run(X.chsh(), shots=20000)
+    assert rep.metrics["S"] == pytest.approx(2 * math.sqrt(2), abs=0.05)
+    assert rep.metrics["z"] > 3
+    for e, sign in zip(rep.metrics["E"], [1, 1, 1, -1]):
+        assert e == pytest.approx(sign / math.sqrt(2), abs=0.03)
+
+
+def test_chsh_survives_realistic_noise_but_degrades():
+    rep = run(X.chsh(), target="noisy:fez", shots=8000)
+    assert 2.0 < rep.metrics["S"] < 2 * math.sqrt(2)
+
+
+@pytest.mark.parametrize("marked", ["11", "101", "010", "1101"])
+def test_grover_finds_marked(marked):
+    rep = run(X.grover(marked))
+    assert rep.metrics["best"] == marked
+    assert rep.metrics["p_success"] == pytest.approx(rep.metrics["p_ideal"], abs=0.03)
+
+
+def test_grover_ideal_probabilities():
+    assert C.grover_success_probability(2, 1) == pytest.approx(1.0)
+    assert C.grover_success_probability(3, 2) == pytest.approx(0.9453, abs=1e-3)
+    assert C.grover_iterations(3) == 2
+
+
+def test_correlator_sign_convention():
+    assert X.correlator({"00": 5, "11": 5}) == 1.0
+    assert X.correlator({"01": 5, "10": 5}) == -1.0
+    assert X.correlator({"00": 1, "01": 1}) == 0.0
+
+
+def test_von_neumann_extractor():
+    assert X.von_neumann([0, 1, 1, 0, 0, 0, 1, 1, 1]) == [0, 1]
+
+
+def test_qrng_bit_order_and_bias_per_qubit():
+    exp = X.qrng(1, qubits=2)
+    rows = ["01"] * 6 + ["11"] * 2
+    ex = Execution("fake", "fake", True, [RunResult({"01": 6, "11": 2}, rows)], [])
+    rep = exp.analyze(ex)
+    assert rep.metrics["bias"] == [1.0, 0.25]
+
+
+def test_qrng_produces_requested_bytes():
+    rep = run(X.qrng(16))
+    assert len(bytes.fromhex(rep.metrics["hex"])) == 16
+    assert all(0.4 < b < 0.6 for b in rep.metrics["bias"])
+
+
+def test_unknown_target_rejected():
+    with pytest.raises(TargetError):
+        make_target("nope")
+    with pytest.raises(TargetError):
+        make_target("noisy:does_not_exist")
+
+
+def test_chunking_keeps_circuit_order():
+    from qiskit_aer import AerSimulator
+
+    from qlab.backends import BackendTarget
+
+    exp = X.chsh()
+    t = BackendTarget("ideal", AerSimulator(), is_hardware=False, seed=SEED, max_circuits=3)
+    ex = t.run(exp.circuits, 20000)
+    assert len(ex.job_ids) == 2
+    rep = exp.analyze(ex)
+    assert rep.metrics["S"] == pytest.approx(2 * math.sqrt(2), abs=0.05)
+
+
+def test_bitarray_results_match_sampler_v2_layout():
+    from qiskit_aer.primitives import SamplerV2
+
+    from qlab.backends import _bitarray_results
+
+    circuits = [C.bell(), C.qrng(3)]
+    pubs = SamplerV2(seed=SEED).run(circuits, shots=200).result()
+    rr = _bitarray_results(pubs, circuits, memory=True)
+    assert set(rr[0].counts) <= {"00", "11"}
+    assert len(rr[1].bitstrings) == 200 and all(len(s) == 3 for s in rr[1].bitstrings)
