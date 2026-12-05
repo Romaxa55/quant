@@ -59,12 +59,15 @@ def _ints(text: str, n: int | None = None) -> list[int]:
     return vals
 
 
-def _save(exp: X.Experiment, ex: Execution, report: X.Report) -> Path:
-    out_dir = runs_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = out_dir / f"{stamp}-{exp.name}-{re.sub(r'[^A-Za-z0-9_-]+', '_', ex.target)}.json"
-    path.write_text(json.dumps({
+def _save(exp: X.Experiment, ex: Execution, report: X.Report | None, path: Path | None = None) -> Path:
+    """Write the run; called once before the analysis (raw data is never lost) and again with metrics."""
+    if path is None:
+        out_dir = runs_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = out_dir / f"{stamp}-{exp.name}-{re.sub(r'[^A-Za-z0-9_-]+', '_', ex.target)}.json"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({
         "time": datetime.now().isoformat(timespec="seconds"),
         "experiment": exp.name,
         "target": ex.target,
@@ -73,11 +76,12 @@ def _save(exp: X.Experiment, ex: Execution, report: X.Report) -> Path:
         "job_ids": ex.job_ids,
         "quantum_seconds": ex.quantum_seconds,
         "counts": [r.counts for r in ex.results],
-        "metrics": report.metrics,
+        "metrics": report.metrics if report else None,
         **({"meta": exp.meta} if exp.meta else {}),
         **({"shots": [F.pack(F.bits_from_strings(r.bitstrings or [], qc.num_clbits))
                       for r, qc in zip(ex.results, exp.circuits, strict=True)]} if exp.save_shots else {}),
     }, indent=2, ensure_ascii=False))
+    tmp.replace(path)
     return path
 
 
@@ -116,9 +120,10 @@ def cmd_experiment(args) -> int:
             if "triple" in exp.meta and args.target.startswith("qi:") and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
                                   "classical bits (mid-circuit results are lost); run fdnc on a QI QPU, ideal, or --stim")
-            if "triple" in exp.meta and target.is_hardware:
+            if "triple" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 F.check_triple(exp.meta["triple"], cmap.get_edges() if cmap is not None else None)
+            shots = min(shots, getattr(target.backend, "max_shots", None) or shots)
             print(f"target {args.target} -> backend {target.backend.name} ({target.num_qubits} qubits), "
                   f"{len(exp.circuits)} circuit(s) x {shots} shots", flush=True)
             ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
@@ -133,14 +138,20 @@ def cmd_experiment(args) -> int:
             print(f"\nstopped waiting; job(s) {', '.join(submitted)} keep running on the provider side")
         return 130
 
-    report = exp.analyze(ex)
+    path = _save(exp, ex, None) if ex.is_hardware and not args.no_save else None
+    try:
+        report = exp.analyze(ex)
+    except Exception as exc:
+        kept = f"; raw data kept in {path}" if path else ""
+        print(f"error: analysis failed: {type(exc).__name__}: {exc}{kept}", file=sys.stderr)
+        return 1
     print(f"\n== {report.title} ==  [{ex.backend}{', real QPU' if ex.is_hardware else ', simulator'}]")
     for line in report.lines:
         print(line)
     if ex.quantum_seconds is not None:
         print(f"QPU time used: {ex.quantum_seconds:.1f} s")
-    if ex.is_hardware and not args.no_save:
-        print(f"saved: {_save(exp, ex, report)}")
+    if path:
+        print(f"saved: {_save(exp, ex, report, path)}")
     return 0
 
 
@@ -229,7 +240,7 @@ def parser() -> argparse.ArgumentParser:
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
     f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")
     f.add_argument("--rounds", default="1,2,4", help="numbers of CNOT rounds k (default 1,2,4; k=0 always runs)")
-    f.add_argument("--window", type=int, default=4096, help="shots per covariance window (drift guard)")
+    f.add_argument("--window", type=int, default=4096, help="shots per covariance window, >= 2 (drift guard)")
     f.add_argument("--stim", action="store_true", help="run the stim noise model locally instead of --target")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),

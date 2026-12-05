@@ -2,28 +2,28 @@
 
 Kalai (arXiv:2609.33508) conjectures that the noise on entangled physical qubits always contains a joint
 fully depolarizing part D_AB(rho) = I/4 (x) Tr_AB(rho) whose weight is comparable to a two-qubit gate
-error t. The sharp case is a pair that never interacted directly: the standard picture of independent
-faults gives such a pair a joint part of order t^2, the conjecture gives order t.
+error. The sharp case (his §2.2) is a pair entangled only through a mediator: independent faults give such
+a pair a joint part of order t^2, the conjecture gives order t.
 
-Mediated CNOT (A-M and M-B coupled, A-B not):
+Mediated CNOT (A-M and M-B coupled, A-B not), M starting the round in a computational state |c>:
 
-    CX(A,M); CX(M,B); measure M in X   =   CNOT(A->B) up to Z_A^m
+    CX(A,M); CX(M,B); H(M); measure M -> m   =   CNOT(A->B), then Z_A^m and X_B^c (fixed in software)
 
-Witness. A starts in a Z eigenstate and the target in an X eigenstate; both are fixed points of the
-CNOT, so after k rounds Z_A and X_target must keep their signs. No single fault anywhere in a mediated
-round flips both outcomes (single_fault_signature), so independent faults leave the two outcomes
-uncorrelated, while a joint depolarizing part of weight lam per round gives
+After the measurement M is left in |m>, which is the c of the next round, so M is never reset. (On QI
+Tuna-9 `reset` of one qubit re-initialises every qubit: probe job 977796. Do not use it mid-circuit.)
 
-    <z x> (1 - lam)^k = <z> <x>.
-
-Preparation and readout errors on A and the target cancel in that ratio; the k = 0 baseline and the
-slope over k remove what is left. The Z_A^m frame never touches Z_A or X_B, so the witness needs no
-feed-forward and works on backends without it (Quantum Inspire Tuna).
+Witness (Kalai's own example, §2.2 footnote 2). A starts in a Z eigenstate, the target in an X eigenstate:
+fixed points of the CNOT and untouched by both frame corrections. After k rounds measure Z_A and X_target.
+No single fault in any round flips both outcomes (single_fault_signature; both_flip_mechanisms), so
+independent faults leave the outcomes uncorrelated, while a joint depolarizing part of weight lam per round
+gives <z x> (1 - lam)^k = <z><x>. Preparation and readout errors cancel in the ratio; the slope over k >= 1
+removes anything that does not grow with the number of rounds.
 
 Variants:
-    mediated  CNOT A->B through M: the case the conjecture is about
-    direct    CNOT on the coupled pair A->M: scale of an ordinary two-qubit gate
-    spam      no gates: preparation/readout baseline of A, M and B
+    mediated   witness, CNOT A->B through M: the case the conjecture is about
+    direct     witness, CNOT on the coupled pair A->M: the joint weight of an ordinary gate (Kalai's t)
+    spam       no gates: preparation/readout diagnostics of A, M and B (not used in the fit)
+    bell-*     one round on A=|+>, target=|0>, measured in ZZ and XX: proves the gate entangles (§5.1)
 """
 
 from __future__ import annotations
@@ -31,8 +31,9 @@ from __future__ import annotations
 import base64
 import itertools
 import math
+import random
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass
 
 import numpy as np
 
@@ -40,44 +41,58 @@ VARIANTS = ("mediated", "direct")
 SIGNS = tuple(itertools.product((0, 1), repeat=2))
 Z95 = 1.959964  # two-sided 95%
 Z95_ONE = 1.644854  # one-sided 95%
+P_FLAG = 0.01  # goodness-of-fit / homogeneity p-value below which the result is flagged
 
-# Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement
-#           ("mz", q, bit) ("mx", q, bit) final Z / X measurement ("reset", q) ("barrier", *qs)
+# Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
+#           ("mz", q, bit) ("mx", q, bit) final Z / X measurement ("barrier", *qs)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
 Op = tuple
 
 
 @dataclass(frozen=True)
 class Setting:
-    variant: str  # "mediated" | "direct" | "spam"
+    variant: str  # "mediated" | "direct" | "spam" | "bell-mediated" | "bell-direct"
     rounds: int
-    sa: int  # A prepared in |sa>: Z_A eigenvalue (-1)^sa
-    sb: int  # target prepared in |+> or |->: X eigenvalue (-1)^sb
+    sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
+    sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
+    basis: str = ""  # bell-*: "ZZ" or "XX"
 
     @property
     def name(self) -> str:
+        if self.variant.startswith("bell"):
+            return f"fdnc-{self.variant}-{self.basis}"
         return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}"
 
     @property
+    def mediated(self) -> bool:
+        return self.variant in ("mediated", "bell-mediated")
+
+    @property
     def n_mid(self) -> int:
-        return self.rounds if self.variant == "mediated" else 0
+        return self.rounds if self.mediated else 0
 
     @property
     def n_clbits(self) -> int:
         return 3 if self.variant == "spam" else self.n_mid + 2
 
 
-def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS) -> list[Setting]:
+def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, bell: bool = True,
+         seed: int | None = 2026) -> list[Setting]:
+    """All settings; shuffled (seeded) so that run order does not correlate with k or the variant."""
     rounds, variants = sorted(set(rounds)), list(dict.fromkeys(variants))
-    if not rounds or min(rounds) < 1:
-        raise ValueError("rounds must be >= 1 (k = 0 is the spam baseline, always included)")
+    if len(rounds) < 2 or min(rounds) < 1:
+        raise ValueError("need at least two round counts >= 1, e.g. 1,2 (the per-round weight is a slope; "
+                         "k = 0 is a diagnostic and always included)")
     bad = [v for v in variants if v not in VARIANTS]
     if bad or not variants:
         raise ValueError(f"variants must be among {VARIANTS}, got {bad or variants}")
     out = [Setting("spam", 0, sa, sb) for sa, sb in SIGNS]
     for v in variants:
-        for k in rounds:
-            out += [Setting(v, k, sa, sb) for sa, sb in SIGNS]
+        out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in SIGNS]
+        if bell:
+            out += [Setting(f"bell-{v}", 1, basis=b) for b in ("ZZ", "XX")]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
     return out
 
 
@@ -108,23 +123,30 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         o.append(("barrier", a, m, b))
         return o + [("mz", a, 0), ("mx", m, 1), ("mx", b, 2)]
 
-    tgt = m if s.variant == "direct" else b
-    if s.sa:
-        o.append(("x", a))
-    if s.sb:
-        o.append(("x", tgt))
-    o += [("h", tgt), ("barrier", a, m, b)]
+    tgt = b if s.mediated else m
+    if s.variant.startswith("bell"):
+        o.append(("h", a))
+    else:
+        if s.sa:
+            o.append(("x", a))
+        if s.sb:
+            o.append(("x", tgt))
+        o.append(("h", tgt))
+    o.append(("barrier", a, m, b))
     for i in range(s.rounds):
-        if s.variant == "mediated":
+        if s.mediated:
             o += [("cx", a, m), ("cx", m, b), ("mid", m, i), ("joint", a, b)]
-            if i < s.rounds - 1:
-                o.append(("reset", m))
         else:
             o += [("cx", a, m), ("joint", a, m)]
         # Barriers keep the transpiler from deleting gates that are logically idle on these inputs
         # (e.g. a CZ right before Z measurements): we want their physical noise, not their logic.
         o.append(("barrier", a, m, b))
-    return o + [("mz", a, s.n_mid), ("mx", tgt, s.n_mid + 1)]
+    n = s.n_mid
+    if s.basis == "XX":
+        return o + [("mx", a, n), ("mx", tgt, n + 1)]
+    if s.basis == "ZZ":
+        return o + [("mz", a, n), ("mz", tgt, n + 1)]
+    return o + [("mz", a, n), ("mx", tgt, n + 1)]
 
 
 def circuit(s: Setting, triple: Sequence[int]):
@@ -145,8 +167,6 @@ def circuit(s: Setting, triple: Sequence[int]):
             qc.measure(args[0], args[1])
         elif kind == "mz":
             qc.measure(args[0], args[1])
-        elif kind == "reset":
-            qc.reset(args[0])
         elif kind == "barrier":
             qc.barrier(*args)
         elif kind != "joint":
@@ -166,13 +186,16 @@ class Noise:
     p2: float = 0.0  # DEPOLARIZE2 after every CX
     p1: float = 0.0  # DEPOLARIZE1 after every single-qubit gate
     readout: float = 0.0  # flip probability of every measurement
-    prep: float = 0.0  # X flip after initialisation and reset
+    prep: float = 0.0  # X flip after initialisation
     idle: float = 0.0  # DEPOLARIZE1 on the other qubits while M is measured mid-circuit
     joint: float = 0.0  # weight of the conjectured joint depolarizing part after every round
 
 
 def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
+    """X measurements as on hardware: H, then a Z measurement that leaves the qubit in |m>."""
     import stim
+
+    c = stim.Circuit()
 
     def add(name, targets, p=None):
         if p is None:
@@ -180,7 +203,6 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
         elif p > 0:
             c.append(name, list(targets), p)
 
-    c = stim.Circuit()
     add("X_ERROR", active, noise.prep)
     for op in ops:
         kind, args = op[0], op[1:]
@@ -190,16 +212,13 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
         elif kind == "cx":
             add("CX", args)
             add("DEPOLARIZE2", args, noise.p2)
-        elif kind == "mid":
-            c.append("MX", [args[0]], noise.readout)
-            add("DEPOLARIZE1", [q for q in active if q != args[0]], noise.idle)
-        elif kind == "mx":
-            c.append("MX", [args[0]], noise.readout)
-        elif kind == "mz":
+        elif kind in ("mid", "mx", "mz"):
+            if kind != "mz":
+                add("H", args[:1])
+                add("DEPOLARIZE1", args[:1], noise.p1)
             c.append("M", [args[0]], noise.readout)
-        elif kind == "reset":
-            add("R", args)
-            add("X_ERROR", args, noise.prep)
+            if kind == "mid":
+                add("DEPOLARIZE1", [q for q in active if q != args[0]], noise.idle)
         elif kind == "joint":
             add("DEPOLARIZE2", args, noise.joint * 15 / 16)
         elif kind != "barrier":
@@ -279,6 +298,35 @@ def single_fault_signature() -> tuple[list[str], list[str]]:
     return sorted(reached - {"II"}), [p for p in everything if p not in reached]
 
 
+def both_flip_mechanisms(s: Setting, triple: Sequence[int], crosstalk: Sequence[Sequence[int]] = (),
+                         p: float = 0.001) -> list[str]:
+    """Single fault mechanisms of the witness circuit that flip both final outcomes (stim error model).
+
+    Every noise channel of the Noise model, plus depolarizing noise on A, M, B and on the given pairs after
+    every operation. For 'mediated' this must be empty for any k; for 'direct' it is not.
+    """
+    import stim
+
+    base = to_stim(build_ops(s, triple), Noise(p2=p, p1=p, readout=p, prep=p, idle=p), triple)
+    c = stim.Circuit()
+    for inst in base:
+        c.append(inst)
+        if inst.name in ("X_ERROR", "DEPOLARIZE1", "DEPOLARIZE2"):
+            continue
+        c.append("DEPOLARIZE1", list(triple), p)
+        for pair in crosstalk:
+            c.append("DEPOLARIZE2", list(pair), p)
+    c.append("OBSERVABLE_INCLUDE", [stim.target_rec(-2)], 0)
+    c.append("OBSERVABLE_INCLUDE", [stim.target_rec(-1)], 1)
+    out = []
+    for inst in c.detector_error_model(approximate_disjoint_errors=True).flattened():
+        if inst.type == "error":
+            obs = {t.val for t in inst.targets_copy() if t.is_logical_observable_id()}
+            if obs == {0, 1}:
+                out.append(str(inst))
+    return out
+
+
 # ---------------------------------------------------------------- per-shot data
 
 def bits_from_strings(strings: Sequence[str], n_clbits: int) -> np.ndarray:
@@ -286,8 +334,8 @@ def bits_from_strings(strings: Sequence[str], n_clbits: int) -> np.ndarray:
     if not strings:
         raise ValueError("no per-shot data")
     raw = np.frombuffer("".join(strings).encode("ascii"), dtype=np.uint8)
-    if raw.size != len(strings) * n_clbits:
-        raise ValueError(f"expected {n_clbits}-bit strings, got e.g. {strings[0]!r}")
+    if raw.size != len(strings) * n_clbits or not np.isin(raw, (48, 49)).all():
+        raise ValueError(f"expected {n_clbits}-character strings of 0/1, got e.g. {strings[0]!r}")
     return (raw.reshape(len(strings), n_clbits)[:, ::-1] - ord("0")).astype(bool)
 
 
@@ -302,11 +350,58 @@ def unpack(d: dict) -> np.ndarray:
     return flat.reshape(d["shots"], d["clbits"]).astype(bool)
 
 
+# ---------------------------------------------------------------- statistics helpers
+
+def chi2_sf(x: float, dof: int) -> float:
+    """P(chi^2_dof >= x) for integer dof (closed forms; no scipy)."""
+    if dof < 1:
+        return float("nan")
+    if x <= 0:
+        return 1.0
+    h = x / 2
+    if dof % 2 == 0:
+        term, total = 1.0, 1.0
+        for i in range(1, dof // 2):
+            term *= h / i
+            total += term
+        return math.exp(-h) * total
+    total, term = 0.0, math.sqrt(x) * math.exp(-h) * math.sqrt(2 / math.pi)
+    for i in range(1, (dof + 1) // 2):
+        total += term
+        term *= x / (2 * i + 1)
+    return math.erfc(math.sqrt(h)) + total
+
+
+@dataclass
+class Fit:
+    slope: float
+    slope_se: float
+    chi2: float
+    dof: int
+
+    @property
+    def p(self) -> float:
+        return chi2_sf(self.chi2, self.dof) if self.dof > 0 else float("nan")
+
+
+def _wls(ks: Sequence[float], ys: Sequence[float], ses: Sequence[float]) -> Fit:
+    """Weighted straight-line fit y = a + slope * k."""
+    k, y = np.asarray(ks, float), np.asarray(ys, float)
+    w = 1.0 / np.square(np.maximum(np.asarray(ses, float), 1e-9))
+    kb, yb = (w * k).sum() / w.sum(), (w * y).sum() / w.sum()
+    sxx = float((w * (k - kb) ** 2).sum())
+    if sxx <= 0:
+        raise ValueError("need at least two different round counts k >= 1 for the slope")
+    slope = float((w * (k - kb) * (y - yb)).sum() / sxx)
+    chi2 = float((w * (y - yb - slope * (k - kb)) ** 2).sum())
+    return Fit(slope, math.sqrt(1.0 / sxx), chi2, len(k) - 2)
+
+
 # ---------------------------------------------------------------- analysis
 
 @dataclass
-class Group:
-    """Sign-corrected outcomes z (Z_A) and x (X_target) pooled over the four preparations; ideal 1."""
+class Stats:
+    """Sign-corrected outcomes z (Z_A) and x (X_target); ideal value 1."""
 
     n: int
     z: float
@@ -314,47 +409,50 @@ class Group:
     zx: float
     cov: float  # covariance of z and x inside time windows (slow drift does not enter)
     cov_se: float
+    lag: float  # covariance of z with the NEXT shot's x: bursts / shot-to-shot noise, not D
+    lag_se: float
     flip_a: float
     flip_t: float
     flip_both: float
-    flip_a_max: float  # worst preparation
-    flip_t_max: float
 
     def mean_se(self, v: float) -> float:
         return math.sqrt(max(1.0 - v * v, 1e-12) / self.n)
 
     @property
     def lam(self) -> float:
-        return self.cov / self.zx
+        return self.cov / self.zx if self.zx > 0.05 else float("nan")
 
     @property
     def lam_se(self) -> float:
-        return self.cov_se / abs(self.zx)
+        return self.cov_se / self.zx if self.zx > 0.05 else float("nan")
 
 
-def _group(parts: Sequence[tuple[np.ndarray, np.ndarray]], window: int) -> Group:
-    zs, xs, cov_num, var_num, weight = [], [], 0.0, 0.0, 0
-    fa, ft = [], []
-    for z, x in parts:
-        zs.append(z)
-        xs.append(x)
-        fa.append(float(np.mean(z < 0)))
-        ft.append(float(np.mean(x < 0)))
+def _windowed_cov(pairs: Iterable[tuple[np.ndarray, np.ndarray]], window: int) -> tuple[float, float]:
+    num = var = 0.0
+    weight = 0
+    for z, x in pairs:
         for zw, xw in zip(np.array_split(z, max(1, len(z) // window)), np.array_split(x, max(1, len(x) // window))):
             n = len(zw)
             if n < 2:
                 continue
             d = (zw - zw.mean()) * (xw - xw.mean())
             c = float(d.mean()) * n / (n - 1)
-            cov_num += n * c
-            var_num += n * n * max(float(np.mean(d * d)) - c * c, 0.0) / n
+            num += n * c
+            var += n * max(float(np.mean(d * d)) - c * c, 0.0)
             weight += n
-    z, x = np.concatenate(zs), np.concatenate(xs)
-    return Group(
-        n=len(z), z=float(z.mean()), x=float(x.mean()), zx=float((z * x).mean()),
-        cov=cov_num / weight, cov_se=math.sqrt(var_num) / weight,
-        flip_a=float(np.mean(z < 0)), flip_t=float(np.mean(x < 0)), flip_both=float(np.mean((z < 0) & (x < 0))),
-        flip_a_max=max(fa), flip_t_max=max(ft),
+    if weight == 0:
+        raise ValueError("not enough shots per window for a covariance")
+    return num / weight, math.sqrt(var) / weight
+
+
+def _stats(parts: Sequence[tuple[np.ndarray, np.ndarray]], window: int) -> Stats:
+    z, x = np.concatenate([p[0] for p in parts]), np.concatenate([p[1] for p in parts])
+    cov, cov_se = _windowed_cov(parts, window)
+    lag, lag_se = _windowed_cov([(pz[:-1], px[1:]) for pz, px in parts], window)
+    return Stats(
+        n=len(z), z=float(z.mean()), x=float(x.mean()), zx=float((z * x).mean()), cov=cov, cov_se=cov_se,
+        lag=lag, lag_se=lag_se, flip_a=float(np.mean(z < 0)), flip_t=float(np.mean(x < 0)),
+        flip_both=float(np.mean((z < 0) & (x < 0))),
     )
 
 
@@ -368,54 +466,83 @@ def _zx(s: Setting, bits: np.ndarray, target: str) -> tuple[np.ndarray, np.ndarr
     return z.astype(np.float64), x.astype(np.float64)
 
 
-def _wls(ks: Sequence[float], ys: Sequence[float], ses: Sequence[float]) -> tuple[float, float]:
-    """Weighted least-squares slope of y over k and its standard error."""
-    k, y = np.asarray(ks, float), np.asarray(ys, float)
-    w = 1.0 / np.square(np.maximum(np.asarray(ses, float), 1e-9))
-    kb, yb = (w * k).sum() / w.sum(), (w * y).sum() / w.sum()
-    sxx = float((w * (k - kb) ** 2).sum())
-    return float((w * (k - kb) * (y - yb)).sum() / sxx), math.sqrt(1.0 / sxx)
+def _bell_parity(s: Setting, bits: np.ndarray) -> np.ndarray:
+    """Product of the two final outcomes as +-1, after the software frame of the mediated gate."""
+    n = s.n_mid
+    a, t = bits[:, n].astype(np.int8), bits[:, n + 1].astype(np.int8)
+    if s.mediated and s.basis == "XX":
+        a = a ^ np.bitwise_xor.reduce(bits[:, :n].astype(np.int8), axis=1)  # Z_A^m flips X_A
+    # X_B^c (c = M's value at the start of a round) is the identity in round 1: M starts in |0>.
+    return (1 - 2 * (a ^ t)).astype(np.float64)
+
+
+def _lam_fit(groups: dict[int, Stats]) -> Fit:
+    ks = sorted(k for k in groups if k >= 1)
+    ys, ses = [], []
+    for k in ks:
+        g = groups[k]
+        if not math.isfinite(g.lam):
+            raise ValueError(f"k={k}: <z x> = {g.zx:.3f}, the signal decayed; use fewer rounds")
+        lam = min(g.lam, 0.999)
+        ys.append(-math.log1p(-lam))
+        ses.append(g.lam_se / (1 - lam))
+    return _wls(ks, ys, ses)
+
+
+def _per_round(f: Fit) -> tuple[float, float]:
+    return -math.expm1(-f.slope), math.exp(-f.slope) * f.slope_se
 
 
 @dataclass
 class Variant:
     name: str
     target: str
-    groups: dict[int, Group]  # rounds -> stats; 0 = spam baseline of the same two qubits
-    lam: float = 0.0  # joint depolarizing weight per round (covariance witness)
-    lam_se: float = 0.0
-    f: dict = field(default_factory=dict)  # per-round Pauli fidelities of Z_A, X_t, Z_A X_t
-    p_detect: float = 0.0  # per-round probability that an error flips Z_A or X_t (<= total gate error)
-    q_both: float = 0.0  # per-round probability that it flips both
-    w_strict: float | None = None  # model-light 95% bound on the joint weight from k = 1
+    groups: dict[int, Stats]  # k -> pooled over the four preparations; 0 = spam diagnostic
+    fit: Fit
+    lam: float
+    lam_se: float
+    per_prep: dict[str, tuple[float, float]]
+    homog_chi2: float
+    homog_p: float
+    lag: float
+    lag_se: float
+    fid: dict[str, float]
+    p_detect: float  # per round, probability that an error flips Z_A or X_t (<= total gate error)
+    q_both: float  # per round, probability that it flips both
+    q_both_se: float
 
 
-def _variant(name: str, target: str, groups: dict[int, Group]) -> Variant:
-    v = Variant(name, target, groups)
-    ks = sorted(groups)
-    ys, ses = [], []
-    for k in ks:
-        g = groups[k]
-        lam = min(g.lam, 0.999)
-        ys.append(-math.log1p(-lam))
-        ses.append(g.lam_se / (1 - lam))
-    mu, mu_se = _wls(ks, ys, ses)
-    v.lam, v.lam_se = -math.expm1(-mu), math.exp(-mu) * mu_se
+def _variant(name: str, target: str, parts: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray]],
+             spam: list[tuple[np.ndarray, np.ndarray]], window: int) -> Variant:
+    ks = sorted({k for k, _, _ in parts})
+    groups = {k: _stats([v for (kk, _, _), v in parts.items() if kk == k], window) for k in ks}
+    groups[0] = _stats(spam, window)
+    fit = _lam_fit(groups)
+    lam, lam_se = _per_round(fit)
 
+    per_prep = {}
+    for sa, sb in SIGNS:
+        pf = _lam_fit({k: _stats([parts[(k, sa, sb)]], window) for k in ks})
+        per_prep[f"{'01'[sa]}{'+-'[sb]}"] = _per_round(pf)
+    w = {key: 1 / max(se, 1e-9) ** 2 for key, (_, se) in per_prep.items()}
+    mean = sum(w[key] * v for key, (v, _) in per_prep.items()) / sum(w.values())
+    homog = sum(w[key] * (v - mean) ** 2 for key, (v, _) in per_prep.items())
+
+    lag_num = sum(groups[k].lag / groups[k].lag_se ** 2 for k in ks if groups[k].lag_se > 0)
+    lag_w = sum(1 / groups[k].lag_se ** 2 for k in ks if groups[k].lag_se > 0)
+    lag, lag_se = (lag_num / lag_w, math.sqrt(1 / lag_w)) if lag_w else (0.0, 0.0)
+
+    fid, fid_se = {}, {}
     for key in ("z", "x", "zx"):
         means = [max(getattr(groups[k], key), 1e-6) for k in ks]
-        slope, _ = _wls(ks, [math.log(m) for m in means],
-                        [groups[k].mean_se(m) / m for k, m in zip(ks, means)])
-        v.f[key] = math.exp(slope)
-    fa, ft, fat = v.f["z"], v.f["x"], v.f["zx"]
-    v.p_detect = 1 - (1 + fa + ft + fat) / 4
-    v.q_both = (1 - fa - ft + fat) / 4
-
-    if 1 in groups:
-        g1, g0 = groups[1], groups[0]
-        q_hi = g1.flip_both + Z95_ONE * math.sqrt(max(g1.flip_both * (1 - g1.flip_both), 1e-12) / g1.n)
-        v.w_strict = 4 * q_hi / ((1 - g0.flip_a_max) * (1 - g0.flip_t_max))
-    return v
+        f = _wls(ks, [math.log(v) for v in means], [groups[k].mean_se(v) / v for k, v in zip(ks, means)])
+        fid[key], fid_se[key] = math.exp(f.slope), math.exp(f.slope) * f.slope_se
+    fa, ft, fat = fid["z"], fid["x"], fid["zx"]
+    return Variant(
+        name, target, groups, fit, lam, lam_se, per_prep, homog, chi2_sf(homog, len(per_prep) - 1), lag, lag_se,
+        fid, p_detect=1 - (1 + fa + ft + fat) / 4, q_both=(1 - fa - ft + fat) / 4,
+        q_both_se=sum(fid_se.values()) / 4,
+    )
 
 
 @dataclass
@@ -428,68 +555,117 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             window: int = 4096) -> Result:
     if len(settings) != len(bits):
         raise ValueError(f"{len(settings)} settings but {len(bits)} results")
+    if window < 2:
+        raise ValueError("window must be >= 2 shots")
     a, m, b = triple
-    by: dict[tuple[str, int], list[tuple[Setting, np.ndarray]]] = {}
     for s, arr in zip(settings, bits):
         if arr.ndim != 2 or arr.shape[1] != s.n_clbits:
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
-        by.setdefault((s.variant, s.rounds), []).append((s, arr))
+    spam = [(s, arr) for s, arr in zip(settings, bits) if s.variant == "spam"]
+    if len(spam) != 4:
+        raise ValueError("the four spam settings are required")
+
+    lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
+             "lam = joint fully depolarizing weight per round (z/x covariance witness, slope over k >= 1)."]
+    metrics: dict = {"triple": [a, m, b], "window": window}
+    flags: list[str] = []
+
+    # 1. does the gate entangle at all?  F(Phi+) >= (<XX> + <ZZ>)/2 > 1/2 proves entanglement
+    bell: dict[str, tuple[float, float]] = {}
+    for name in ("bell-direct", "bell-mediated"):
+        e = {}
+        for s, arr in zip(settings, bits):
+            if s.variant == name:
+                par = _bell_parity(s, arr)
+                e[s.basis] = (float(par.mean()), math.sqrt(max(1 - par.mean() ** 2, 1e-12) / len(par)))
+        if set(e) == {"XX", "ZZ"}:
+            f_lo = (e["XX"][0] + e["ZZ"][0]) / 2
+            f_se = math.hypot(e["XX"][1], e["ZZ"][1]) / 2
+            bell[name] = (f_lo, f_se)
+            ok = f_lo - Z95 * f_se > 0.5
+            pair = "A,B" if name.endswith("mediated") else "A,M"
+            lines.append(f"Entanglement check, {name[5:]:8s} ({pair}): <XX>={e['XX'][0]:+.3f} <ZZ>={e['ZZ'][0]:+.3f}"
+                         f"  ->  Bell fidelity >= {f_lo:.3f} +- {Z95 * f_se:.3f}  "
+                         f"{'entangled' if ok else 'NOT shown to be entangled'}")
+            metrics[name] = {"XX": e["XX"], "ZZ": e["ZZ"], "fidelity_lower": f_lo, "fidelity_se": f_se,
+                             "entangled": ok}
+            if name == "bell-mediated" and not ok:
+                flags.append("the mediated gate did not produce verified entanglement: the conjecture makes "
+                             "no prediction for this run")
+
+    spam_stats = {t: _stats([_zx(s, arr, t) for s, arr in spam], window) for t in ("M", "B")}
+    lines.append(f"No-gate diagnostic: Z_A flipped in {spam_stats['B'].flip_a:.2%}, X_M in "
+                 f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
+    if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
+        flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
 
     variants: dict[str, Variant] = {}
     for name, target in (("direct", "M"), ("mediated", "B")):
-        rounds = sorted(k for (vn, k) in by if vn == name)
-        if not rounds:
-            continue
-        groups = {k: _group([_zx(s, arr, target) for s, arr in by[(name, k)]], window) for k in rounds}
-        groups[0] = _group([_zx(s, arr, target) for s, arr in by[("spam", 0)]], window)
-        variants[name] = _variant(name, target, groups)
+        parts = {(s.rounds, s.sa, s.sb): _zx(s, arr, target)
+                 for s, arr in zip(settings, bits) if s.variant == name}
+        if parts:
+            variants[name] = _variant(name, target, parts, [_zx(s, arr, target) for s, arr in spam], window)
 
-    lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
-             "lam = joint fully depolarizing weight per round from the z/x covariance witness (95% CI)."]
-    warn = []
-    base = variants.get("mediated") or variants.get("direct")
-    if base is not None:
-        spam = base.groups[0]
-        lines.append(f"Baseline, no gates: Z_A flipped in {spam.flip_a:.2%} of shots, "
-                     f"X_{base.target} in {spam.flip_t:.2%}.")
-        if spam.z < 0.5 or spam.x < 0.5:
-            warn.append("WARNING: baseline outcomes barely match the prepared states: check bit order and "
-                        "single-qubit rotation signs on this backend before trusting anything below.")
-
-    metrics: dict = {"triple": [a, m, b], "window": window}
     for name, v in variants.items():
-        ks = ", ".join(f"k={k}: {v.groups[k].lam:+.4f}" for k in sorted(v.groups))
-        what = "CNOT A->M directly" if name == "direct" else "CNOT A->B through M"
-        lines.append(f"{name:8s} {what}:  lam = {v.lam:+.4f} +- {Z95 * v.lam_se:.4f}   "
-                     f"error per round >= {v.p_detect:.3f}   [{ks}]")
+        ks = "  ".join(f"k={k}: {v.groups[k].lam:+.4f}" for k in sorted(v.groups))
+        what = "CNOT A->M directly  " if name == "direct" else "CNOT A->B through M "
+        lines.append(f"{name:8s} {what} lam = {v.lam:+.4f} +- {Z95 * v.lam_se:.4f}   "
+                     f"fit chi2/dof = {v.fit.chi2:.1f}/{v.fit.dof}   [{ks}]")
+        pp = "  ".join(f"{key}: {lam:+.4f}" for key, (lam, _) in v.per_prep.items())
+        lines.append(f"         per preparation {pp}   homogeneity p = {v.homog_p:.2g}   "
+                     f"next-shot covariance {v.lag:+.5f} +- {v.lag_se:.5f}")
         metrics[name] = {
-            "lam": v.lam, "lam_se": v.lam_se, "p_detect": v.p_detect, "q_both": v.q_both,
-            "w_markov": 4 * v.q_both, "w_strict": v.w_strict, "fidelities": v.f,
-            "groups": {str(k): g.__dict__ for k, g in sorted(v.groups.items())},
+            "lam": v.lam, "lam_se": v.lam_se, "fit": asdict(v.fit), "fit_p": v.fit.p,
+            "per_preparation": v.per_prep, "homogeneity_chi2": v.homog_chi2, "homogeneity_p": v.homog_p,
+            "lag_cov": v.lag, "lag_cov_se": v.lag_se, "fidelities": v.fid, "p_detect": v.p_detect,
+            "q_both": v.q_both, "q_both_se": v.q_both_se,
+            "groups": {str(k): asdict(g) for k, g in sorted(v.groups.items())},
         }
+        if v.fit.dof > 0 and v.fit.p < P_FLAG:
+            flags.append(f"{name}: lam does not grow linearly with k (fit p = {v.fit.p:.2g})")
+        if v.homog_p < P_FLAG:
+            flags.append(f"{name}: lam differs between preparations (p = {v.homog_p:.2g}); a joint depolarizing "
+                         "part would not depend on the input")
+        if v.lag_se > 0 and abs(v.lag) > 3 * v.lag_se:
+            flags.append(f"{name}: outcomes correlate across consecutive shots ({v.lag / v.lag_se:+.1f} sigma): "
+                         "bursts or drift faster than the window")
 
     med, dire = variants.get("mediated"), variants.get("direct")
     if med is not None:
-        lines.append(f"Mediated pair, both outcomes flipped per round: {med.q_both:.4f}  ->  joint weight "
-                     f"w <= {4 * med.q_both:.4f} (Markovian noise)"
-                     + (f", w <= {med.w_strict:.4f} (95%, no noise model)" if med.w_strict is not None else ""))
-    if med is not None and dire is not None and dire.p_detect > 0:
-        t = dire.p_detect
-        c, c_hi = med.lam / t, (med.lam + Z95 * med.lam_se) / t
-        metrics["c"], metrics["c_upper95"], metrics["t_direct"] = c, c_hi, t
-        lines.append(f"Kalai: lam(mediated) comparable to the gate error t >= {t:.3f}, i.e. c = lam/t of order 1. "
-                     f"Independent faults: lam ~ 0 (order t^2).")
         sig = med.lam / med.lam_se if med.lam_se > 0 else 0.0
-        metrics["lam_sigma"] = sig
-        if sig >= 5:
-            lines.append(f"Measured c = {c:.3f} ({sig:.1f} sigma): correlated excess on a pair that never interacted. "
-                         "Before any claim: rerun, other triples, control circuits, another backend.")
+        lam_hi = max(med.lam, 0.0) + Z95_ONE * med.lam_se
+        w_hi = 4 * (med.q_both + Z95_ONE * med.q_both_se)
+        metrics.update(lam_sigma=sig, lam_upper95=lam_hi, w_markov_upper95=w_hi)
+        lines.append(f"Mediated pair, both outcomes flipped per round: {med.q_both:.4f} -> joint weight "
+                     f"w <= {w_hi:.4f} (95%, Markovian noise; counts every correlated error, not only D)")
+        if sig < -3:
+            flags.append(f"mediated: lam is {sig:.1f} sigma below zero, which independent faults cannot do")
+        if flags:
+            lines += ["NO VERDICT: " + f for f in flags]
+        elif sig >= 5:
+            lines.append(f"EXCESS: joint part on a pair that never interacted, lam = {med.lam:.4f} ({sig:.1f} sigma). "
+                         "Before any claim: rerun, other triples, another backend, full process tomography (§5.1).")
         elif sig >= 3:
-            lines.append(f"Measured c = {c:.3f} ({sig:.1f} sigma): a hint, not a result; replicate before reading it.")
+            lines.append(f"HINT ({sig:.1f} sigma), not a result: replicate before reading anything into it.")
         else:
-            lines.append(f"Measured c = {c:+.3f} ({sig:+.1f} sigma); 95% upper bound c < {c_hi:.3f}: "
-                         "no joint depolarizing part beyond independent noise on this pair.")
-    return Result(warn + lines, metrics)
+            lines.append(f"No joint depolarizing part beyond independent noise: lam(mediated) < {lam_hi:.4f} "
+                         f"per round (95% one-sided).")
+        if dire is not None and not flags:
+            t_tot = dire.p_detect
+            metrics["c_vs_gate_error_upper95"] = lam_hi / t_tot if t_tot > 0 else None
+            lines.append(f"Kalai, abstract (weight comparable to the gate error): direct gate error per round "
+                         f">= {t_tot:.3f}, so c < {lam_hi / t_tot:.3f}." if t_tot > 0 else
+                         "Direct gate shows no detectable error: c relative to it is undefined.")
+            d_lo = dire.lam - Z95_ONE * dire.lam_se
+            metrics["direct_lam_lower95"] = d_lo
+            if d_lo > 0:
+                metrics["c_vs_direct_joint_upper95"] = lam_hi / d_lo
+                lines.append(f"Kalai, §2.2 (t = joint weight of the direct gate): lam(direct) = {dire.lam:.4f}, "
+                             f"so lam(mediated)/lam(direct) < {lam_hi / d_lo:.2f} (95%).")
+            else:
+                lines.append(f"Kalai, §2.2: the direct gate's own joint weight is not resolved "
+                             f"(lam = {dire.lam:+.4f} +- {Z95 * dire.lam_se:.4f}), so the §2.2 ratio is undefined here.")
+    return Result(lines, metrics)
 
 
 def analyze_strings(settings: Sequence[Setting], strings: Sequence[Sequence[str]], triple: Sequence[int],
