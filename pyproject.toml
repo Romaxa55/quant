@@ -9,6 +9,7 @@ dependencies = [
     "qiskit-ibm-runtime>=0.52.1",
     "qiskit-quantuminspire>=0.18.6",
     "quantuminspire>=4.2.0",
+    "stim>=1.16,<1.17",
 ]
 
 [project.scripts]

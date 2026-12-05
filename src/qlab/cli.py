@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from qlab import experiments as X
+from qlab import fdnc as F
 from qlab.backends import (
     Execution,
     TargetError,
@@ -43,7 +44,19 @@ def _build(args) -> X.Experiment:
             return X.grover(args.marked, args.iterations)
         case "qrng":
             return X.qrng(args.bytes, args.qubits)
+        case "fdnc":
+            return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), args.window)
     raise SystemExit(f"unknown experiment {args.experiment}")
+
+
+def _ints(text: str, n: int | None = None) -> list[int]:
+    try:
+        vals = [int(v) for v in text.split(",") if v.strip()]
+    except ValueError:
+        raise ValueError(f"expected comma-separated integers, got {text!r}") from None
+    if n is not None and len(vals) != n:
+        raise ValueError(f"expected {n} comma-separated integers, got {text!r}")
+    return vals
 
 
 def _save(exp: X.Experiment, ex: Execution, report: X.Report) -> Path:
@@ -61,6 +74,9 @@ def _save(exp: X.Experiment, ex: Execution, report: X.Report) -> Path:
         "quantum_seconds": ex.quantum_seconds,
         "counts": [r.counts for r in ex.results],
         "metrics": report.metrics,
+        **({"meta": exp.meta} if exp.meta else {}),
+        **({"shots": [F.pack(F.bits_from_strings(r.bitstrings or [], qc.num_clbits))
+                      for r, qc in zip(ex.results, exp.circuits, strict=True)]} if exp.save_shots else {}),
     }, indent=2, ensure_ascii=False))
     return path
 
@@ -75,6 +91,8 @@ def cmd_experiment(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     shots = args.shots or exp.shots
+    if getattr(args, "stim", False):
+        return _fdnc_stim(args, exp, shots)
     if args.draw:
         for qc in exp.circuits:
             print(f"--- {qc.name}")
@@ -95,11 +113,17 @@ def cmd_experiment(args) -> int:
         else:
             min_q = max(qc.num_qubits for qc in exp.circuits)
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
+            if "triple" in exp.meta and args.target.startswith("qi:") and not target.is_hardware:
+                raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
+                                  "classical bits (mid-circuit results are lost); run fdnc on a QI QPU, ideal, or --stim")
+            if "triple" in exp.meta and target.is_hardware:
+                cmap = getattr(target.backend, "coupling_map", None)
+                F.check_triple(exp.meta["triple"], cmap.get_edges() if cmap is not None else None)
             print(f"target {args.target} -> backend {target.backend.name} ({target.num_qubits} qubits), "
                   f"{len(exp.circuits)} circuit(s) x {shots} shots", flush=True)
             ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
-                            on_submit=on_submit)
-    except TargetError as exc:
+                            on_submit=on_submit, transpile_options=exp.transpile)
+    except (TargetError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
@@ -117,6 +141,20 @@ def cmd_experiment(args) -> int:
         print(f"QPU time used: {ex.quantum_seconds:.1f} s")
     if ex.is_hardware and not args.no_save:
         print(f"saved: {_save(exp, ex, report)}")
+    return 0
+
+
+def _fdnc_stim(args, exp: X.Experiment, shots: int) -> int:
+    """Same circuits on a local stim model: independent faults plus an optional joint (Kalai) term."""
+    noise = F.Noise(p2=args.p2, p1=args.p1, readout=args.readout, prep=args.prep, idle=args.idle,
+                    joint=args.joint)
+    settings = F.plan(_ints(args.rounds))
+    triple = exp.meta["triple"]
+    bits = F.simulate(settings, triple, noise, shots, seed=args.seed or 0)
+    res = F.analyze(settings, bits, triple, args.window)
+    print(f"\n== stim model: {noise} ==  [{len(settings)} circuits x {shots} shots, simulator]")
+    for line in res.lines:
+        print(line)
     return 0
 
 
@@ -187,6 +225,17 @@ def parser() -> argparse.ArgumentParser:
     q = sub.add_parser("qrng", parents=[common], help="quantum random number generator")
     q.add_argument("--bytes", type=int, default=32)
     q.add_argument("--qubits", type=int, default=4)
+    f = sub.add_parser("fdnc", parents=[common],
+                       help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
+    f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")
+    f.add_argument("--rounds", default="1,2,4", help="numbers of CNOT rounds k (default 1,2,4; k=0 always runs)")
+    f.add_argument("--window", type=int, default=4096, help="shots per covariance window (drift guard)")
+    f.add_argument("--stim", action="store_true", help="run the stim noise model locally instead of --target")
+    for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
+                                ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
+                                ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),
+                                ("joint", 0.0, "Kalai's joint depolarizing weight per round")):
+        f.add_argument(f"--{name}", type=float, default=default, help=f"--stim: {text} (default {default})")
     return p
 
 

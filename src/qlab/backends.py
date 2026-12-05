@@ -48,8 +48,10 @@ class Execution:
     quantum_seconds: float | None = None
 
 
-def _transpile(circuits: Sequence[QuantumCircuit], backend) -> list[QuantumCircuit]:
-    pm = generate_preset_pass_manager(optimization_level=2, backend=backend, seed_transpiler=7)
+def _transpile(circuits: Sequence[QuantumCircuit], backend, options: dict | None = None) -> list[QuantumCircuit]:
+    """Default: optimisation level 2. Experiments that pin physical qubits pass their own options."""
+    opts = {"optimization_level": 2, **(options or {})}
+    pm = generate_preset_pass_manager(backend=backend, seed_transpiler=7, **opts)
     return pm.run(list(circuits))
 
 
@@ -80,13 +82,14 @@ class BackendTarget:
         return self.backend.num_qubits
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
-            tags: Sequence[str] = (), on_submit: OnSubmit | None = None) -> Execution:
+            tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
+            transpile_options: dict | None = None) -> Execution:
         if memory and not self.supports_memory:
             raise TargetError(f"{self.spec}: backend does not return per-shot data")
         max_shots = getattr(self.backend, "max_shots", None)
         if max_shots:
             shots = min(shots, max_shots)
-        isa = _transpile(circuits, self.backend)
+        isa = _transpile(circuits, self.backend, transpile_options)
         chunk = self.max_circuits or getattr(self.backend, "max_circuits", None) or len(isa)
 
         run_opts: dict = {"shots": shots, "memory": memory}
@@ -146,10 +149,11 @@ class IBMTarget:
         return self.backend.num_qubits
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
-            tags: Sequence[str] = (), on_submit: OnSubmit | None = None) -> Execution:
+            tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
+            transpile_options: dict | None = None) -> Execution:
         from qiskit_ibm_runtime import SamplerV2
 
-        isa = _transpile(circuits, self.backend)
+        isa = _transpile(circuits, self.backend, transpile_options)
         sampler = SamplerV2(mode=self.backend)
         sampler.options.dynamical_decoupling.enable = True
         sampler.options.environment.job_tags = ["qlab", *tags]
