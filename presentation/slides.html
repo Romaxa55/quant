@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Что умеет квантовый компьютер</title>
+<style>
+  :root {
+    --surface: #191919;
+    --surface-2: #232323;
+    --line: #383838;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --blue: #338ced;
+    --orange: #e76624;
+    --muted-bar: #5a5a5a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; background: var(--surface); overflow: hidden; }
+  body { font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif; color: var(--text); }
+  .slide { display: none; width: 1920px; height: 1080px; padding: 110px 140px 90px; position: relative; }
+  .slide.on { display: flex; flex-direction: column; }
+  .kicker { font-size: 30px; color: var(--text-2); letter-spacing: 0.04em; text-transform: uppercase; margin-bottom: 22px; }
+  h1 { font-size: 96px; font-weight: 700; line-height: 1.05; letter-spacing: -0.02em; }
+  h2 { font-size: 72px; font-weight: 700; line-height: 1.1; letter-spacing: -0.015em; margin-bottom: 56px; }
+  .sub { font-size: 48px; color: var(--text-2); margin-top: 28px; line-height: 1.25; }
+  .foot { position: absolute; left: 140px; right: 140px; bottom: 70px; font-size: 30px; color: var(--text-2); display: flex; justify-content: space-between; }
+  .big { font-size: 46px; line-height: 1.35; }
+  .note { font-size: 36px; color: var(--text-2); line-height: 1.4; }
+  .row { display: flex; gap: 90px; align-items: center; }
+  .col { flex: 1; }
+  .center { align-items: center; text-align: center; }
+  .accent { color: var(--blue); }
+  .warn { color: var(--orange); }
+  .card { background: var(--surface-2); border: 2px solid var(--line); border-radius: 20px; padding: 40px 48px; }
+  table.rules { border-collapse: separate; border-spacing: 0; font-size: 40px; width: 100%; }
+  table.rules th { color: var(--text-2); font-weight: 500; text-align: left; padding: 0 28px 20px 0; font-size: 32px; }
+  table.rules td { padding: 18px 28px 18px 0; border-top: 2px solid var(--line); }
+  .tick { color: var(--blue); font-weight: 700; }
+  .cross { color: var(--text-2); font-weight: 700; }
+  .hero { font-size: 220px; font-weight: 800; letter-spacing: -0.03em; line-height: 1; color: var(--blue); }
+  ul.plain { list-style: none; font-size: 42px; line-height: 1.3; }
+  ul.plain li { padding: 16px 0 16px 46px; position: relative; }
+  ul.plain li::before { content: ""; position: absolute; left: 0; top: 36px; width: 18px; height: 18px; border-radius: 4px; background: var(--blue); }
+  ul.plain.no li::before { background: var(--muted-bar); }
+  .path { display: flex; align-items: center; gap: 22px; font-size: 40px; flex-wrap: wrap; }
+  .path span.step { background: var(--surface-2); border: 2px solid var(--line); border-radius: 14px; padding: 18px 28px; }
+  .path span.done { border-color: var(--blue); color: var(--blue); }
+  .arrow { color: var(--text-2); }
+  svg text { font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif; }
+</style>
+</head>
+<body>
+
+<!-- 1. Title -->
+<section class="slide" data-n="1" style="justify-content:center">
+  <div class="kicker">quant · опыт на настоящем кубите</div>
+  <h1>Что умеет квантовый компьютер</h1>
+  <div class="sub">и чего не может ни один обычный</div>
+  <div class="foot"><span>Без формул · один реальный эксперимент</span><span>QuTech Tuna-9 · декабрь 2026</span></div>
+</section>
+
+<!-- 2. Bit vs qubit -->
+<section class="slide" data-n="2">
+  <h2>Бит и кубит</h2>
+  <div class="row" style="flex:1">
+    <div class="col center" style="display:flex;flex-direction:column">
+      <svg width="420" height="360" viewBox="0 0 420 360" aria-label="Монетка лежит">
+        <ellipse cx="210" cy="250" rx="170" ry="52" fill="#2b2b2b" stroke="#5a5a5a" stroke-width="4"/>
+        <ellipse cx="210" cy="236" rx="170" ry="52" fill="#3a3a3a" stroke="#9c9c9c" stroke-width="4"/>
+        <text x="210" y="252" text-anchor="middle" font-size="56" font-weight="700" fill="#efefef">0</text>
+      </svg>
+      <div class="big"><b>Бит</b> — монетка лежит</div>
+      <div class="note">ровно 0 или ровно 1</div>
+    </div>
+    <div class="col center" style="display:flex;flex-direction:column">
+      <svg width="420" height="360" viewBox="0 0 420 360" aria-label="Монетка крутится">
+        <ellipse cx="210" cy="190" rx="58" ry="150" fill="#1b3a5e" stroke="#338ced" stroke-width="5"/>
+        <ellipse cx="210" cy="190" rx="24" ry="150" fill="none" stroke="#338ced" stroke-width="2" opacity="0.6"/>
+        <path d="M 110 120 Q 70 190 110 260" fill="none" stroke="#9c9c9c" stroke-width="4" stroke-linecap="round"/>
+        <path d="M 310 120 Q 350 190 310 260" fill="none" stroke="#9c9c9c" stroke-width="4" stroke-linecap="round"/>
+        <path d="M 300 248 l 12 14 l 8 -18" fill="none" stroke="#9c9c9c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="big"><b class="accent">Кубит</b> — монетка крутится</div>
+      <div class="note">есть только шансы на 0 и на 1</div>
+    </div>
+  </div>
+  <div class="card big" style="text-align:center">Измерение = монетка падает → выпадает <b>случайная</b> сторона</div>
+</section>
+
+<!-- 3. Entanglement + Bell data -->
+<section class="slide" data-n="3">
+  <h2>Запутанность: две монетки падают одинаково</h2>
+  <div class="row" style="flex:1;align-items:flex-start">
+    <div class="col">
+      <svg width="700" height="300" viewBox="0 0 700 300" aria-label="Две запутанные монетки">
+        <ellipse cx="170" cy="150" rx="46" ry="120" fill="#1b3a5e" stroke="#338ced" stroke-width="5"/>
+        <ellipse cx="530" cy="150" rx="46" ry="120" fill="#1b3a5e" stroke="#338ced" stroke-width="5"/>
+        <path d="M 230 150 C 330 60 370 240 470 150" fill="none" stroke="#9c9c9c" stroke-width="4" stroke-dasharray="12 12"/>
+      </svg>
+      <div class="big" style="margin-top:26px">Каждая падает <b>случайно</b>,<br>но обе — <b>всегда одинаково</b></div>
+      <div class="note" style="margin-top:34px">Скептик: «Может, они просто договорились заранее?»</div>
+    </div>
+    <div class="col">
+      <div class="note" style="margin-bottom:10px">Настоящий чип Tuna-9, 4096 запусков</div>
+      <svg id="bell" width="760" height="520" viewBox="0 0 760 520" aria-label="Отсчёты опыта Белла"></svg>
+      <div class="big"><b class="accent">94,8%</b> совпадений <span class="note">(идеал 100%, остальное — шум)</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 4. The game -->
+<section class="slide" data-n="4">
+  <h2>Игра: Алиса и Боб в разных комнатах</h2>
+  <div class="row" style="flex:1;align-items:flex-start;gap:110px">
+    <div class="col">
+      <svg width="760" height="420" viewBox="0 0 760 420" aria-label="Схема игры">
+        <rect x="20" y="40" width="250" height="150" rx="18" fill="#232323" stroke="#383838" stroke-width="3"/>
+        <text x="145" y="128" text-anchor="middle" font-size="44" font-weight="700" fill="#efefef">Алиса</text>
+        <rect x="490" y="40" width="250" height="150" rx="18" fill="#232323" stroke="#383838" stroke-width="3"/>
+        <text x="615" y="128" text-anchor="middle" font-size="44" font-weight="700" fill="#efefef">Боб</text>
+        <line x1="380" y1="20" x2="380" y2="200" stroke="#9c9c9c" stroke-width="4" stroke-dasharray="10 10"/>
+        <text x="380" y="245" text-anchor="middle" font-size="30" fill="#9c9c9c">общаться нельзя</text>
+        <rect x="270" y="320" width="220" height="90" rx="18" fill="#232323" stroke="#383838" stroke-width="3"/>
+        <text x="380" y="378" text-anchor="middle" font-size="40" font-weight="700" fill="#efefef">Судья</text>
+        <path d="M 300 320 L 170 190" stroke="#9c9c9c" stroke-width="3" fill="none"/>
+        <path d="M 460 320 L 590 190" stroke="#9c9c9c" stroke-width="3" fill="none"/>
+        <text x="20" y="300" font-size="30" fill="#9c9c9c">карточка 0/1</text>
+        <text x="740" y="300" text-anchor="end" font-size="30" fill="#9c9c9c">карточка 0/1</text>
+      </svg>
+      <div class="note" style="margin-top:20px">Каждый отвечает 0 или 1</div>
+    </div>
+    <div class="col">
+      <table class="rules">
+        <tr><th>Карточки</th><th>Чтобы выиграть</th></tr>
+        <tr><td>0 и 0</td><td>ответы совпали</td></tr>
+        <tr><td>0 и 1</td><td>ответы совпали</td></tr>
+        <tr><td>1 и 0</td><td>ответы совпали</td></tr>
+        <tr><td><b class="warn">1 и 1</b></td><td><b class="warn">ответы разные</b></td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Classical ceiling -->
+<section class="slide" data-n="5">
+  <h2>Лучшая обычная стратегия: 75%</h2>
+  <div class="row" style="flex:1;align-items:flex-start;gap:110px">
+    <div class="col">
+      <div class="note" style="margin-bottom:24px">Договорились: «всегда отвечаем 0»</div>
+      <table class="rules">
+        <tr><th>Карточки</th><th>Ответы</th><th>Итог</th></tr>
+        <tr><td>0 и 0</td><td>0 и 0</td><td class="tick">победа</td></tr>
+        <tr><td>0 и 1</td><td>0 и 0</td><td class="tick">победа</td></tr>
+        <tr><td>1 и 0</td><td>0 и 0</td><td class="tick">победа</td></tr>
+        <tr><td>1 и 1</td><td>0 и 0</td><td class="cross">проигрыш</td></tr>
+      </table>
+    </div>
+    <div class="col">
+      <div class="hero" style="color:var(--text)">3 из 4</div>
+      <div class="big" style="margin-top:30px">Никакая договорённость и никакая хитрость не дают больше <b>75%</b>.</div>
+      <div class="note" style="margin-top:30px">Это доказано математически (Белл, 1964; Клаузер, Хорн, Шимони, Холт, 1969).</div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Quantum strategy -->
+<section class="slide" data-n="6">
+  <h2>Квантовая стратегия: по кубиту из пары</h2>
+  <div class="row" style="flex:1;align-items:flex-start;gap:100px">
+    <div class="col">
+      <svg width="760" height="430" viewBox="0 0 760 430" aria-label="Углы измерения">
+        <text x="190" y="40" text-anchor="middle" font-size="36" font-weight="700" fill="#efefef">Алиса</text>
+        <circle cx="190" cy="230" r="150" fill="none" stroke="#383838" stroke-width="3"/>
+        <line x1="190" y1="230" x2="190" y2="80" stroke="#338ced" stroke-width="6" stroke-linecap="round"/>
+        <line x1="190" y1="230" x2="340" y2="230" stroke="#338ced" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+        <text x="190" y="415" text-anchor="middle" font-size="28" fill="#9c9c9c">карточка 0 → 0°, 1 → 90°</text>
+        <text x="570" y="40" text-anchor="middle" font-size="36" font-weight="700" fill="#efefef">Боб</text>
+        <circle cx="570" cy="230" r="150" fill="none" stroke="#383838" stroke-width="3"/>
+        <line x1="570" y1="230" x2="676" y2="124" stroke="#338ced" stroke-width="6" stroke-linecap="round"/>
+        <line x1="570" y1="230" x2="464" y2="124" stroke="#338ced" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+        <text x="570" y="415" text-anchor="middle" font-size="28" fill="#9c9c9c">карточка 0 → 45°, 1 → −45°</text>
+      </svg>
+    </div>
+    <div class="col">
+      <div class="big">Каждый измеряет <b>свой</b> кубит под углом, который выбрала его карточка.</div>
+      <div class="big" style="margin-top:34px">Сигналов между ними <b>нет</b>.</div>
+      <div class="card" style="margin-top:50px"><span class="note">Квантовая механика предсказывает</span><br><span class="big"><b class="warn">85,4%</b> побед — больше потолка 75%</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 7. Result -->
+<section class="slide" data-n="7">
+  <div class="kicker">Настоящий квантовый процессор · QuTech Tuna-9, Делфт</div>
+  <div class="row" style="align-items:flex-end;gap:60px">
+    <div class="hero">81,5%</div>
+    <div class="big" style="padding-bottom:28px">побед в игре<br><span class="note">13 350 из 16 384 раундов</span></div>
+  </div>
+  <svg id="game" width="1640" height="360" viewBox="0 0 1640 360" style="margin-top:40px" aria-label="Доля побед: наш чип против порогов"></svg>
+  <div class="note" style="margin-top:10px">Выше классического потолка на 21 стандартное отклонение · задача Quantum Inspire 977528</div>
+</section>
+
+<!-- 8. What it means -->
+<section class="slide" data-n="8">
+  <h2>Что это значит</h2>
+  <div class="row" style="flex:1;align-items:flex-start;gap:110px">
+    <div class="col">
+      <div class="note" style="margin-bottom:18px">Это НЕ</div>
+      <ul class="plain no">
+        <li>сигналы быстрее света</li>
+        <li>телепатия: сообщить ничего нельзя</li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="note" style="margin-bottom:18px">Это</div>
+      <ul class="plain">
+        <li>согласованность сильнее любой обычной</li>
+        <li>квантовая криптография: шпион выдаёт себя</li>
+        <li>доказуемая, настоящая случайность</li>
+        <li>ресурс для квантовых вычислений</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 9. Applications -->
+<section class="slide" data-n="9">
+  <h2>Зачем это нужно</h2>
+  <div class="row" style="flex:1;align-items:flex-start;gap:110px">
+    <div class="col">
+      <ul class="plain">
+        <li><b>Молекулы и материалы</b><br><span class="note">лекарства, катализаторы, аккумуляторы</span></li>
+        <li><b>Криптография</b><br><span class="note">защищённая связь, новые шифры</span></li>
+        <li><b>Случайные числа</b><br><span class="note">доказуемо непредсказуемые</span></li>
+        <li><b>Физика</b><br><span class="note">опыты, которые иначе не поставить</span></li>
+      </ul>
+    </div>
+    <div class="col">
+      <div class="card"><span class="big">Не ускоряет всё подряд.</span><br><span class="note">Специальный инструмент для задач, где сама природа квантовая.</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 10. Next -->
+<section class="slide" data-n="10">
+  <h2>Что дальше</h2>
+  <div class="path">
+    <span class="step done">запутанность и игра Белла</span><span class="arrow">→</span>
+    <span class="step">кубит</span><span class="arrow">→</span>
+    <span class="step">интерференция</span><span class="arrow">→</span>
+    <span class="step">телепортация</span><span class="arrow">→</span>
+    <span class="step">алгоритмы</span><span class="arrow">→</span>
+    <span class="step">квантовая химия</span>
+  </div>
+  <div class="big" style="margin-top:70px">Каждый шаг — на настоящем чипе.</div>
+  <div class="foot"><span>github.com/Romaxa55/quant</span><span>все опыты и результаты открыты</span></div>
+</section>
+
+<script>
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function roundedEndBar(x, y, w, h, r, vertical) {
+    if (vertical) {
+      return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
+    }
+    return `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h - r} Q${x + w},${y + h} ${x + w - r},${y + h} H${x} Z`;
+  }
+
+  // Bell counts from runs/20261206-024355-bell-qi_Tuna-9.json
+  (function bell() {
+    const svg = document.getElementById("bell");
+    const data = [["00", 1947, true], ["11", 1935, true], ["01", 144, false], ["10", 70, false]];
+    const total = 4096, base = 440, top = 40, h = base - top, bw = 120, gap = 60, x0 = 60;
+    svg.appendChild(el("line", { x1: 20, y1: base, x2: 740, y2: base, stroke: "#383838", "stroke-width": 2 }));
+    data.forEach(([k, n, ok], i) => {
+      const frac = n / total, bh = Math.max(4, frac / 0.5 * h), x = x0 + i * (bw + gap);
+      svg.appendChild(el("path", { d: roundedEndBar(x, base - bh, bw, bh, 4, true), fill: ok ? "#338ced" : "#5a5a5a" }));
+      svg.appendChild(el("text", { x: x + bw / 2, y: base - bh - 14, "text-anchor": "middle", "font-size": 32, fill: "#efefef" },
+        (frac * 100).toFixed(1).replace(".", ",") + "%"));
+      svg.appendChild(el("text", { x: x + bw / 2, y: base + 46, "text-anchor": "middle", "font-size": 36, "font-weight": 700, fill: "#9c9c9c" }, k));
+    });
+  })();
+
+  // CHSH game from runs/20261206-024446-chsh-qi_Tuna-9.json: 13350 / 16384
+  (function game() {
+    const svg = document.getElementById("game");
+    const x0 = 20, w = 1600, y = 150, bh = 70;
+    const X = p => x0 + p / 100 * w;
+    [0, 25, 50, 75, 100].forEach(p => {
+      svg.appendChild(el("text", { x: X(p), y: 330, "text-anchor": p === 0 ? "start" : p === 100 ? "end" : "middle", "font-size": 28, fill: "#9c9c9c" }, p + "%"));
+    });
+    svg.appendChild(el("rect", { x: x0, y, width: w, height: bh, rx: 4, fill: "#232323" }));
+    const ours = 13350 / 16384 * 100;
+    svg.appendChild(el("path", { d: roundedEndBar(x0, y, X(ours) - x0, bh, 4, false), fill: "#338ced" }));
+    svg.appendChild(el("text", { x: x0 + 28, y: y + 48, "text-anchor": "start", "font-size": 34, "font-weight": 700, fill: "#191919" }, "наш чип 81,5%"));
+    const marks = [[75, "#9c9c9c", "классический потолок 75%", y - 24, y - 50], [85.36, "#e76624", "квантовый предел 85,4%", y - 104, y - 130]];
+    marks.forEach(([p, c, label, ty, top]) => {
+      svg.appendChild(el("line", { x1: X(p), y1: top, x2: X(p), y2: y + bh + 30, stroke: c, "stroke-width": 4 }));
+      svg.appendChild(el("text", { x: X(p) - 14, y: ty, "text-anchor": "end", "font-size": 32, fill: "#efefef" }, label));
+    });
+  })();
+
+  const n = parseInt((location.hash || "#1").slice(1), 10) || 1;
+  document.querySelectorAll(".slide").forEach(s => s.classList.toggle("on", +s.dataset.n === n));
+</script>
+</body>
+</html>

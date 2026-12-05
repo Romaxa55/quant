@@ -13,6 +13,8 @@ from qlab.backends import Execution
 
 CLASSICAL_CHSH_BOUND = 2.0
 TSIRELSON_BOUND = 2 * math.sqrt(2)
+CLASSICAL_GAME_WIN = 0.75
+QUANTUM_GAME_WIN = math.cos(math.pi / 8) ** 2
 
 
 @dataclass
@@ -85,11 +87,14 @@ def chsh() -> Experiment:
         labels = ["E(a0,b0)", "E(a0,b1)", "E(a1,b0)", "E(a1,b1)"]
         lines = [f"  {lab} = {e:+.3f}" for lab, e in zip(labels, es, strict=True)]
         lines.append(f"S = {s:.3f} +- {sigma:.3f}   classical limit 2, quantum max {TSIRELSON_BOUND:.3f}")
+        win = 0.5 + s / 8
+        lines.append(f"As the CHSH game: won {win:.1%} of rounds "
+                     f"(best classical strategy {CLASSICAL_GAME_WIN:.1%}, quantum limit {QUANTUM_GAME_WIN:.1%})")
         if z is not None and z > 3:
             lines.append(f"Bell inequality violated by {z:.1f} sigma: no local hidden-variable model explains this.")
         else:
             lines.append("No significant violation: noise ate the quantum correlations (or too few shots).")
-        return Report("CHSH Bell test", lines, {"E": es, "S": s, "sigma": sigma, "z": z})
+        return Report("CHSH Bell test", lines, {"E": es, "S": s, "sigma": sigma, "z": z, "win_rate": win})
 
     return Experiment("chsh", C.chsh_set(), analyze)
 
