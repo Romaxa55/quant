@@ -10,3 +10,6 @@ wheels/
 .venv
 .playwright-mcp/
 .worktrees/
+presentation/build/
+presentation/anim/media/
+.DS_Store

@@ -137,3 +137,18 @@ def test_runs_dir_defaults_to_repo_root(monkeypatch, tmp_path):
     monkeypatch.delenv("QLAB_RUNS_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
     assert runs_dir() == Path(__file__).resolve().parents[1] / "runs"
+
+
+def test_chsh_game_win_rate_matches_S():
+    rep = run(X.chsh(), shots=20000)
+    assert rep.metrics["win_rate"] == pytest.approx(0.5 + rep.metrics["S"] / 8)
+    assert rep.metrics["win_rate"] == pytest.approx(X.QUANTUM_GAME_WIN, abs=0.01)
+    assert X.QUANTUM_GAME_WIN == pytest.approx(0.8536, abs=1e-4)
+
+
+def test_chsh_game_win_rate_counts_rounds_directly():
+    counts = [{"00": 40, "11": 40, "01": 10, "10": 10}] * 3 + [{"00": 10, "11": 10, "01": 40, "10": 40}]
+    ex = Execution("fake", "fake", True, [RunResult(c) for c in counts], [])
+    rep = X.chsh().analyze(ex)
+    won = sum(c["00"] + c["11"] for c in counts[:3]) + counts[3]["01"] + counts[3]["10"]
+    assert rep.metrics["win_rate"] == pytest.approx(won / 400)
