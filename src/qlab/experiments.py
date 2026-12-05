@@ -87,7 +87,7 @@ def chsh() -> Experiment:
         labels = ["E(a0,b0)", "E(a0,b1)", "E(a1,b0)", "E(a1,b1)"]
         lines = [f"  {lab} = {e:+.3f}" for lab, e in zip(labels, es, strict=True)]
         lines.append(f"S = {s:.3f} +- {sigma:.3f}   classical limit 2, quantum max {TSIRELSON_BOUND:.3f}")
-        win = 0.5 + s / 8
+        win = 0.5 + s / 8  # mean over the four settings; equals the pooled rate for equal shots
         lines.append(f"As the CHSH game: won {win:.1%} of rounds "
                      f"(best classical strategy {CLASSICAL_GAME_WIN:.1%}, quantum limit {QUANTUM_GAME_WIN:.1%})")
         if z is not None and z > 3:

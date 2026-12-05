@@ -59,10 +59,11 @@ class S02BitQubit(Slide):
         self.play_at(self.cue("бит", after=2.0), FadeIn(bit, scale=0.9), run_time=0.5)
         cap_bit = T("лежит на столе", 30, MUTED).move_to([lx, -1.7, 0])
         self.play_at(self.cue("лежит"), FadeIn(cap_bit), run_time=0.4)
-        self.play_at(self.cue("орел"), bit.settle(1, 0.5, advance=0.5, rate=smooth))
-        self.play_at(self.cue("решка"), bit.settle(0, 0.5, advance=0.5, rate=smooth))
+        self.play_at(self.cue("орел"), bit.settle(0, 0.5, advance=3.5, rate=smooth))
+        self.play_at(self.cue("решка"), bit.settle(1, 0.5, advance=0.5, rate=smooth))
         new_cap = T("либо 0, либо 1 — точно", 30, MUTED).move_to(cap_bit)
-        self.play_at(self.cue("ноль"), swap(cap_bit, new_cap), run_time=0.4)
+        self.play_at(self.cue("ноль"), swap(cap_bit, new_cap), bit.settle(0, 0.4, advance=0.5, rate=smooth),
+                     run_time=0.4)
         cap_bit = new_cap
         self.play_at(self.cue("единица"), bit.settle(1, 0.5, advance=0.5, rate=smooth))
 
@@ -126,12 +127,12 @@ class S03Entangled(Slide):
         results = VGroup()
         t0 = self.cue("падают")
         for i, bit in enumerate([1, 0, 1, 1]):
-            self.play_at(t0 + 0.6 * i, a.settle(bit, 0.33, advance=1.0), b.settle(bit, 0.33, advance=1.0),
-                         run_time=0.33)
+            self.play_at(t0 + 0.6 * i, a.settle(bit, 0.3, advance=0.9), b.settle(bit, 0.3, advance=0.9),
+                         run_time=0.3)
             digits = [T(str(bit), 36, bold=True).move_to(c.pos + np.array([slots[i], -1.75, 0]))
                       for c in (a, b)]
             results.add(*digits)
-            self.play(*[FadeIn(d, shift=UP * 0.15) for d in digits], run_time=0.15)
+            self.play(*[FadeIn(d, shift=UP * 0.15) for d in digits], run_time=0.13)
             if i < 3:
                 self.play(a.spin(9, 0.1), b.spin(9, 0.1), run_time=0.1)
         same = T("каждый раз одинаково", 26, MUTED).move_to([0, -1.75, 0])
@@ -284,9 +285,10 @@ class S05Classical(Slide):
                               stroke_width=2, fill_color=CARD2, fill_opacity=1)
         hl.move_to([(cols["cards"] + cols["res"]) / 2, ys[3], 0])
         lose = cross_mark(TEXT).move_to([cols["res"], ys[3], 0])
+        self.at(self.cue("проигрывает"))
         self.add(hl)
         self.bring_to_back(hl)
-        self.play_at(self.cue("проигрывает"), FadeIn(hl), Create(lose), run_time=0.5)
+        self.play(FadeIn(hl), Create(lose), run_time=0.5)
         note = T("при 1 · 1 нужны разные ответы", 22, MUTED).next_to(hl, DOWN, buff=0.2)
         self.play_at(self.cue("единицы"), FadeIn(note), run_time=0.4)
         result = T("3 из 4  =  75%", 46, bold=True).move_to([0, -2.75, 0]).to_edge(LEFT, buff=0.9)
@@ -360,8 +362,10 @@ class S06Quantum(Slide):
         sig = Arrow([-1.4, -2.25, 0], [1.4, -2.25, 0], buff=0, stroke_width=5, color=MUTED)
         no = cross_mark(TEXT, 0.5).move_to(sig)
         no_lab = T("сигналов нет", 24, MUTED).next_to(sig, DOWN, buff=0.2)
+        footnote = T("на одном чипе это демонстрация; опыт без лазеек провели в Делфте в 2015 году", 18, MUTED)
+        footnote.move_to([0, -3.7, 0])
         self.play_at(self.cue("сигналов"), GrowArrow(sig), run_time=0.4)
-        self.play(Create(no), FadeIn(no_lab), run_time=0.4)
+        self.play(Create(no), FadeIn(no_lab), FadeIn(footnote), run_time=0.4)
 
         scene_a = VGroup(ra, rb, wall, a, b, *cards, *rings, ptr_a, ptr_b, leg_a, leg_b, sig, no, no_lab)
         self.play_at(self.cue("квантовая"), FadeOut(scene_a), run_time=0.5)
@@ -381,13 +385,14 @@ class S06Quantum(Slide):
             arrows = VGroup(pointer(c, ta, BLUE, 0, 0.72), pointer(c, tb, TEXT, 0, 0.72))
             diff = abs(ta - tb)
             l1 = T(f"угол {diff}°", 24).move_to([cx, -0.05, 0])
-            l2 = T("совпадут в 85%" if diff < 90 else "разойдутся в 85%", 24, bold=True).move_to([cx, -0.45, 0])
+            p = f"{math.cos(math.radians(diff) / 2) ** 2 * 100:.0f}%" if diff < 90 else f"{math.sin(math.radians(diff) / 2) ** 2 * 100:.0f}%"
+            l2 = T(("совпадут в " if diff < 90 else "разойдутся в ") + p, 24, bold=True).move_to([cx, -0.45, 0])
             panels.add(VGroup(box, cap, dial, arc, arrows, l1, l2))
-        legend = T("синяя стрелка — Алиса, белая — Боб", 22, MUTED).move_to([0, -1.2, 0])
+        legend = T("синяя стрелка — Алиса, белая — Боб (углы на сфере Блоха)", 22, MUTED).move_to([0, -1.2, 0])
         self.play_at(self.cue("предсказывает") - 0.4,
                      LaggedStart(*[FadeIn(p, shift=UP * 0.2) for p in panels], lag_ratio=0.3),
                      FadeIn(legend), run_time=1.8)
-        big = T("≈ 85% побед", 56, bold=True).move_to([0, -2.2, 0])
+        big = T(f"≈ {QUANTUM * 100:.0f}% побед", 56, bold=True).move_to([0, -2.2, 0])
         self.play_at(self.cue("85"), FadeIn(big, shift=UP * 0.2), run_time=0.5)
         sub = T("больше 75% — потолка любой обычной стратегии", 28, MUTED).move_to([0, -3.1, 0])
         self.play_at(self.cue("больше"), FadeIn(sub), run_time=0.5)
@@ -437,8 +442,9 @@ class S07RealRun(Slide):
         legend[2].shift(RIGHT * 0.25)
         legend[3].shift(RIGHT * 0.25)
         legend.move_to([x0, 2.5, 0], aligned_edge=LEFT)
+        self.at(self.cue("16"))
         self.add(row_mob, count_mob)
-        self.play_at(self.cue("16"), FadeIn(row_lab), FadeIn(row_head), FadeIn(legend), run_time=0.3)
+        self.play(FadeIn(row_lab), FadeIn(row_head), FadeIn(legend), run_time=0.3)
         self.play(grow.animate.set_value(1), run_time=1.4, rate_func=smooth)
         row_mob.clear_updaters()
         count_mob.clear_updaters()
@@ -473,14 +479,14 @@ class S07RealRun(Slide):
         self.play(Indicate(gain, color=TEXT, scale_factor=1.15), run_time=0.7)
 
         z = int(Z)
-        line_a = T(f"запас над потолком — {z} {plural(z, 'стандартное отклонение', 'стандартных отклонения', 'стандартных отклонений')}",
-                   26).move_to([sx0, -3.45, 0], aligned_edge=LEFT)
+        sigmas = plural(z, "стандартное отклонение", "стандартных отклонения", "стандартных отклонений")
+        line_a = T(f"запас над потолком — {z} {sigmas}", 26).move_to([sx0, -3.45, 0], aligned_edge=LEFT)
         self.play_at(self.cue("запасом"), FadeIn(line_a, shift=UP * 0.1), run_time=0.5)
         line_b = T("— это не случайность", 26, bold=True).next_to(line_a, RIGHT, buff=0.2)
         self.play_at(self.cue("случайностью"), FadeIn(line_b, shift=UP * 0.1), run_time=0.5)
 
         m85 = Line([X(QUANTUM), sy - 0.33, 0], [X(QUANTUM), -0.62, 0], stroke_color=ORANGE, stroke_width=4)
-        l85 = T("85,4% — квантовый предел", 24, MUTED)
+        l85 = T(f"{pct(QUANTUM)} — квантовый предел", 24, MUTED)
         l85.move_to([X(QUANTUM) - 0.15, -0.6, 0], aligned_edge=RIGHT)
         self.play_at(self.cue("идеальных"), Create(m85), FadeIn(l85), run_time=0.6)
         noise = Rectangle(width=X(QUANTUM) - X(WIN), height=0.66, stroke_color=ORANGE, stroke_width=3,
@@ -652,6 +658,3 @@ class S10Next(Slide):
         self.play_at(self.cue("спасибо"), FadeIn(thanks), run_time=0.5)
         self.outro()
 
-
-SCENES = [S01Title, S02BitQubit, S03Entangled, S04Game, S05Classical, S06Quantum, S07RealRun,
-          S08Meaning, S09Why, S10Next]

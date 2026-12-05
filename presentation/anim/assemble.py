@@ -13,8 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kit import BUILD
-
+BUILD = Path(__file__).resolve().parent.parent / "build"
 SCENES = ["S01Title", "S02BitQubit", "S03Entangled", "S04Game", "S05Classical", "S06Quantum",
           "S07RealRun", "S08Meaning", "S09Why", "S10Next"]
 
@@ -48,11 +47,16 @@ def main() -> int:
                      f"asetpts=N/SR/TB[a{i}]")
         pairs.append(f"[{2 * i}:v][a{i}]")
     graph = ";".join(parts) + ";" + "".join(pairs) + f"concat=n={len(videos)}:v=1:a=1[v][a]"
-    tmp = args.out.with_suffix(".tmp.mp4")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = args.out.with_name(args.out.stem + ".tmp" + args.out.suffix)
     cmd += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "18",
             "-preset", "slow", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
             str(tmp)]
-    subprocess.run(cmd, check=True)
+    try:
+        subprocess.run(cmd, check=True)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     tmp.replace(args.out)
     print(f"{args.out}  {duration(args.out):.1f}s")
     return 0

@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 from manim import (
-    BOLD, DOWN, LEFT, NORMAL, PI, RIGHT, UL, UP, Arrow, Circle, Dot, FadeOut, FadeTransform, Line,
+    BOLD, DOWN, NORMAL, PI, UL, UP, Arrow, Circle, Dot, FadeOut, FadeTransform, Line,
     ParametricFunction, RoundedRectangle, Scene, Sector, Text, UpdateFromAlphaFunc, ValueTracker,
     VGroup, VMobject, Arc, config, linear, rate_functions, smooth,
 )
@@ -43,6 +43,8 @@ TEXT, MUTED, GRAYBAR = "#efefef", "#9c9c9c", "#5a5a5a"
 BLUE, ORANGE = "#338ced", "#e76624"
 
 config.background_color = BG
+# Cached partial movies advance Scene.time by exact run time, not by written frames: no cache.
+config.disable_caching = True
 
 
 def _norm(word: str) -> str:
@@ -63,22 +65,27 @@ def audio_seconds(n: int) -> float:
     return float(out.stdout.strip())
 
 
-def _run(kind: str) -> dict:
-    files = sorted((REPO / "runs").glob(f"*-{kind}-qi_Tuna-9.json"))
-    if not files:
-        raise FileNotFoundError(f"no saved Tuna-9 run for {kind!r} in {REPO / 'runs'}")
-    return json.loads(files[-1].read_text())
+# The narration speaks these runs' numbers (95 of 100, 81.5%, 16 thousand rounds, >20 sigma), so the
+# scenes read exactly these files, not whatever run is newest.
+BELL_RUN = "20261206-024355-bell-qi_Tuna-9.json"
+CHSH_RUN = "20261206-024446-chsh-qi_Tuna-9.json"
 
 
-BELL = _run("bell")["counts"][0]
-_CHSH = _run("chsh")
+def _run(name: str) -> dict:
+    return json.loads((REPO / "runs" / name).read_text())
+
+
+BELL = _run(BELL_RUN)["counts"][0]
+_CHSH = _run(CHSH_RUN)
 CHSH_COUNTS: list[dict[str, int]] = _CHSH["counts"]
 CHSH_WINS = [c.get("01", 0) + c.get("10", 0) if i == 3 else c.get("00", 0) + c.get("11", 0)
              for i, c in enumerate(CHSH_COUNTS)]
 CHSH_SHOTS = [sum(c.values()) for c in CHSH_COUNTS]
 CHSH_TOTAL = sum(CHSH_SHOTS)
 WIN = sum(CHSH_WINS) / CHSH_TOTAL
-Z = float(_CHSH["metrics"]["z"])
+Z = float(_CHSH["metrics"]["z"] or 0.0)
+if Z <= 20:
+    raise ValueError(f"{CHSH_RUN}: z={Z} — the narration claims a violation by more than 20 sigma")
 CLASSICAL = 0.75
 QUANTUM = math.cos(math.pi / 8) ** 2
 
@@ -294,6 +301,8 @@ class Slide(Scene):
 
     def cue(self, word: str, after: float = 0.0, end: bool = False) -> float:
         key = _norm(word)
+        if not key:
+            raise ValueError(f"cue {word!r} has no letters or digits")
         for w, s, e in self.words:
             if s >= after - 1e-6 and w.startswith(key):
                 return e if end else s
