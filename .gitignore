@@ -11,3 +11,4 @@ wheels/
 .playwright-mcp/
 .worktrees/
 presentation/build/
+.DS_Store
