@@ -24,6 +24,12 @@ Variants:
     direct     witness, CNOT on the coupled pair A->M: the joint weight of an ordinary gate (Kalai's t)
     spam       no gates: preparation/readout diagnostics of A, M and B (not used in the fit)
     bell-*     one round on A=|+>, target=|0>, measured in ZZ and XX: proves the gate entangles (§5.1)
+    bellp-*    the same in ZZ, XX, YY, XY, YX, with a barrier before M's measurement: fidelity with the closest
+               (|00> + e^{i theta}|11>)/sqrt2, so a fixed phase the pair picks up while M is measured (on Tuna-9
+               q1 gains +133 deg while q3 is measured) does not hide entanglement
+
+Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
+analysis, e.g. to A=|0>, which cannot relax.
 """
 
 from __future__ import annotations
@@ -39,23 +45,25 @@ import numpy as np
 
 VARIANTS = ("mediated", "direct")
 SIGNS = tuple(itertools.product((0, 1), repeat=2))
+BELL_PHASE_BASES = ("ZZ", "XX", "YY", "XY", "YX")
+MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 Z95 = 1.959964  # two-sided 95%
 Z95_ONE = 1.644854  # one-sided 95%
 P_FLAG = 0.01  # goodness-of-fit / homogeneity p-value below which the result is flagged
 
 # Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
-#           ("mz", q, bit) ("mx", q, bit) final Z / X measurement ("barrier", *qs)
+#           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
 Op = tuple
 
 
 @dataclass(frozen=True)
 class Setting:
-    variant: str  # "mediated" | "direct" | "spam" | "bell-mediated" | "bell-direct"
+    variant: str  # "mediated" | "direct" | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
     rounds: int
     sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
     sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
-    basis: str = ""  # bell-*: "ZZ" or "XX"
+    basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
 
     @property
     def name(self) -> str:
@@ -65,7 +73,7 @@ class Setting:
 
     @property
     def mediated(self) -> bool:
-        return self.variant in ("mediated", "bell-mediated")
+        return self.variant == "mediated" or self.variant.endswith("-mediated")
 
     @property
     def n_mid(self) -> int:
@@ -77,20 +85,28 @@ class Setting:
 
 
 def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, bell: bool = True,
-         seed: int | None = 2026) -> list[Setting]:
-    """All settings; shuffled (seeded) so that run order does not correlate with k or the variant."""
+         seed: int | None = 2026, preps: Iterable[Sequence[int]] = SIGNS, phase_bell: bool = False) -> list[Setting]:
+    """All settings; shuffled (seeded) so that run order does not correlate with k or the variant.
+
+    preps: (sa, sb) preparations of the witness and the no-gate diagnostic (default all four).
+    phase_bell: entanglement check in five bases (bellp-*) instead of ZZ and XX (bell-*).
+    """
     rounds, variants = sorted(set(rounds)), list(dict.fromkeys(variants))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))  # order must not change the shuffle
+    if len(preps) < 2 or any(p not in SIGNS for p in preps):
+        raise ValueError(f"need at least two distinct preparations among 0+,0-,1+,1-, got {preps}")
     if len(rounds) < 2 or min(rounds) < 1:
         raise ValueError("need at least two round counts >= 1, e.g. 1,2 (the per-round weight is a slope; "
                          "k = 0 is a diagnostic and always included)")
     bad = [v for v in variants if v not in VARIANTS]
     if bad or not variants:
         raise ValueError(f"variants must be among {VARIANTS}, got {bad or variants}")
-    out = [Setting("spam", 0, sa, sb) for sa, sb in SIGNS]
+    out = [Setting("spam", 0, sa, sb) for sa, sb in preps]
     for v in variants:
-        out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in SIGNS]
+        out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in preps]
         if bell:
-            out += [Setting(f"bell-{v}", 1, basis=b) for b in ("ZZ", "XX")]
+            kind, bases = ("bellp", BELL_PHASE_BASES) if phase_bell else ("bell", ("ZZ", "XX"))
+            out += [Setting(f"{kind}-{v}", 1, basis=b) for b in bases]
     if seed is not None:
         random.Random(seed).shuffle(out)
     return out
@@ -135,17 +151,19 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
     o.append(("barrier", a, m, b))
     for i in range(s.rounds):
         if s.mediated:
-            o += [("cx", a, m), ("cx", m, b), ("mid", m, i), ("joint", a, b)]
+            o += [("cx", a, m), ("cx", m, b)]
+            if s.variant.startswith("bellp"):
+                # the target's last H runs before M is measured: the pair then only picks up a phase
+                o.append(("barrier", a, m, b))
+            o += [("mid", m, i), ("joint", a, b)]
         else:
             o += [("cx", a, m), ("joint", a, m)]
         # Barriers keep the transpiler from deleting gates that are logically idle on these inputs
         # (e.g. a CZ right before Z measurements): we want their physical noise, not their logic.
         o.append(("barrier", a, m, b))
     n = s.n_mid
-    if s.basis == "XX":
-        return o + [("mx", a, n), ("mx", tgt, n + 1)]
-    if s.basis == "ZZ":
-        return o + [("mz", a, n), ("mz", tgt, n + 1)]
+    if s.basis:
+        return o + [(MEASURE[s.basis[0]], a, n), (MEASURE[s.basis[1]], tgt, n + 1)]
     return o + [("mz", a, n), ("mx", tgt, n + 1)]
 
 
@@ -163,6 +181,10 @@ def circuit(s: Setting, triple: Sequence[int]):
         elif kind == "cx":
             qc.cx(args[0], args[1])
         elif kind in ("mid", "mx"):
+            qc.h(args[0])
+            qc.measure(args[0], args[1])
+        elif kind == "my":
+            qc.sdg(args[0])
             qc.h(args[0])
             qc.measure(args[0], args[1])
         elif kind == "mz":
@@ -212,7 +234,9 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
         elif kind == "cx":
             add("CX", args)
             add("DEPOLARIZE2", args, noise.p2)
-        elif kind in ("mid", "mx", "mz"):
+        elif kind in ("mid", "mx", "my", "mz"):
+            if kind == "my":
+                add("S_DAG", args[:1])
             if kind != "mz":
                 add("H", args[:1])
                 add("DEPOLARIZE1", args[:1], noise.p1)
@@ -471,8 +495,8 @@ def _bell_parity(s: Setting, bits: np.ndarray) -> np.ndarray:
     """Product of the two final outcomes as +-1, after the software frame of the mediated gate."""
     n = s.n_mid
     a, t = bits[:, n].astype(np.int8), bits[:, n + 1].astype(np.int8)
-    if s.mediated and s.basis == "XX":
-        a = a ^ np.bitwise_xor.reduce(bits[:, :n].astype(np.int8), axis=1)  # Z_A^m flips X_A
+    if s.mediated and s.basis[0] in "XY":
+        a = a ^ np.bitwise_xor.reduce(bits[:, :n].astype(np.int8), axis=1)  # Z_A^m flips X_A and Y_A
     # X_B^c (c = M's value at the start of a round) is the identity in round 1: M starts in |0>.
     return (1 - 2 * (a ^ t)).astype(np.float64)
 
@@ -502,7 +526,7 @@ def _per_round(f: Fit) -> tuple[float, float]:
 class Variant:
     name: str
     target: str
-    groups: dict[int, Stats]  # k -> pooled over the four preparations; 0 = spam diagnostic
+    groups: dict[int, Stats]  # k -> pooled over the preparations; 0 = spam diagnostic
     fit: Fit
     lam: float
     lam_se: float
@@ -528,7 +552,7 @@ def _variant(name: str, target: str, parts: dict[tuple[int, int, int], tuple[np.
     lam, lam_se = _per_round(fit)
 
     per_prep, dropped = {}, []
-    for sa, sb in SIGNS:
+    for sa, sb in sorted({(sa, sb) for _, sa, sb in parts}):
         key = f"{'01'[sa]}{'+-'[sb]}"
         cells = {k: _stats([parts[(k, sa, sb)]], window) for k in ks}
         live = {k: g for k, g in cells.items() if not _decayed(g)}
@@ -567,9 +591,18 @@ class Result:
 
 
 def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Sequence[int],
-            window: int = 4096) -> Result:
+            window: int = 4096, preps: Iterable[Sequence[int]] | None = None) -> Result:
+    """preps: analyse only these (sa, sb) preparations of the witness and the no-gate diagnostic."""
     if len(settings) != len(bits):
         raise ValueError(f"{len(settings)} settings but {len(bits)} results")
+    if preps is not None:
+        keep = {(int(sa), int(sb)) for sa, sb in preps}
+        avail = {(s.sa, s.sb) for s in settings if s.variant == "spam"}
+        if not keep <= avail:
+            raise ValueError(f"preparations {sorted(keep - avail)} are not in this run (it has {sorted(avail)})")
+        pairs = [(s, arr) for s, arr in zip(settings, bits, strict=True)
+                 if not (s.variant == "spam" or s.variant in VARIANTS) or (s.sa, s.sb) in keep]
+        settings, bits = [s for s, _ in pairs], [arr for _, arr in pairs]
     if window < 2:
         raise ValueError("window must be >= 2 shots")
     a, m, b = triple
@@ -577,12 +610,22 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         if arr.ndim != 2 or arr.shape[1] != s.n_clbits:
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
     spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]
-    if len(spam) != 4:
-        raise ValueError("the four spam settings are required")
+    spam_preps = sorted({(s.sa, s.sb) for s, _ in spam})
+    if len(spam_preps) < 2 or len(spam_preps) != len(spam):
+        raise ValueError("no-gate (spam) settings of at least two distinct preparations are required")
+    for v in VARIANTS:
+        for k in sorted({s.rounds for s in settings if s.variant == v}):
+            have = sorted({(s.sa, s.sb) for s in settings if s.variant == v and s.rounds == k})
+            if have != spam_preps:
+                raise ValueError(f"{v} k={k}: preparations {have} differ from the no-gate ones {spam_preps}")
 
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
              "lam = joint fully depolarizing weight per round (z/x covariance witness, slope over k >= 1)."]
     metrics: dict = {"triple": [a, m, b], "window": window}
+    if len(spam_preps) < len(SIGNS):
+        keys = [_prep_key(*p) for p in spam_preps]
+        lines.append(f"Preparations: {', '.join(keys)} only (of {', '.join(_prep_key(*p) for p in SIGNS)}).")
+        metrics["preparations"] = keys
     flags: list[str] = []  # block the verdict on the mediated pair
     ref_flags: list[str] = []  # the direct gate cannot serve as a reference: no comparison with it at all
     direct_flags: list[str] = []  # the direct gate's covariance is unreliable: no comparison that uses it
@@ -590,6 +633,11 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     # 1. does the gate entangle at all?  F(Phi+) >= (<XX> + <ZZ>)/2 > 1/2 proves entanglement
     entangled: dict[str, bool] = {}
     for name in ("bell-direct", "bell-mediated"):
+        if any(s.variant == "bellp" + name[4:] for s in settings):
+            ok = _phase_bell_check("bellp" + name[4:], settings, bits, lines, metrics)
+            if ok is not None:
+                entangled[name] = ok
+            continue
         e = {}
         for s, arr in zip(settings, bits, strict=True):
             if s.variant == name:
@@ -710,6 +758,64 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     return Result(lines, metrics)
 
 
+def _prep_key(sa: int, sb: int) -> str:
+    return f"{'01'[sa]}{'+-'[sb]}"
+
+
+def parse_preps(text: str) -> tuple[tuple[int, int], ...]:
+    """'0+,0-' -> ((0, 0), (0, 1))."""
+    out = []
+    for key in (t.strip() for t in text.split(",") if t.strip()):
+        if len(key) != 2 or key[0] not in "01" or key[1] not in "+-":
+            raise ValueError(f"preparation {key!r}: use 0+, 0-, 1+ or 1- (A's Z eigenstate, the target's X sign)")
+        out.append((int(key[0]), int(key[1] == "-")))
+    if len(set(out)) < 2:
+        raise ValueError("need at least two distinct preparations")
+    return tuple(sorted(set(out)))
+
+
+RAYLEIGH_975 = math.sqrt(-2 * math.log(0.025))  # isotropic 2-D Gaussian: P(|noise| > t sigma) = 2.5%
+
+
+def bell_fidelity_any_phase(e: dict[str, tuple[float, float]]) -> tuple[float, float, float]:
+    """Fidelity with the closest (|00> + e^{i theta}|11>)/sqrt2: estimate, 95% lower bound, theta in degrees.
+
+    F(theta) = (1 + <ZZ>)/4 + ((<XX> - <YY>) cos theta + (<XY> + <YX>) sin theta)/4; its maximum over theta is
+    (1 + <ZZ>)/4 + r/4 with r = |(<XX> - <YY>, <XY> + <YX>)|. Every such state is maximally entangled, so F > 1/2
+    proves entanglement whatever the phase. theta comes from the same data, so the bound avoids the delta method:
+    r >= r_hat - 2.72 sigma (sigma = the larger component error; a 2-D Gaussian tail, valid also for r near 0)
+    and <ZZ> >= <ZZ>_hat - 1.96 se (normal approximation: it under-covers slightly when |<ZZ>| is within ~0.01
+    of 1), each 97.5%, jointly >= 95%. All five bases must see the same state: drift between circuits is assumed away.
+    """
+    zz, zz_se = e["ZZ"]
+    u, u_var = e["XX"][0] - e["YY"][0], e["XX"][1] ** 2 + e["YY"][1] ** 2
+    v, v_var = e["XY"][0] + e["YX"][0], e["XY"][1] ** 2 + e["YX"][1] ** 2
+    r = math.hypot(u, v)
+    r_lo = max(r - RAYLEIGH_975 * math.sqrt(max(u_var, v_var)), 0.0)
+    return (1 + zz) / 4 + r / 4, (1 + zz - Z95 * zz_se) / 4 + r_lo / 4, math.degrees(math.atan2(v, u))
+
+
+def _phase_bell_check(name: str, settings: Sequence[Setting], bits: Sequence[np.ndarray], lines: list[str],
+                      metrics: dict) -> bool | None:
+    e = {}
+    for s, arr in zip(settings, bits, strict=True):
+        if s.variant == name:
+            par = _bell_parity(s, arr)
+            e[s.basis] = (float(par.mean()), math.sqrt(max(1 - par.mean() ** 2, 1e-12) / len(par)))
+    if not set(BELL_PHASE_BASES) <= set(e):
+        return None
+    f, f_lo, theta = bell_fidelity_any_phase(e)
+    ok = f_lo > 0.5
+    pair = "A,B" if name.endswith("mediated") else "A,M"
+    corr = " ".join(f"<{bs}>={e[bs][0]:+.3f}" for bs in BELL_PHASE_BASES)
+    lines.append(f"Entanglement check, {name[6:]:8s} ({pair}): {corr}  ->  fidelity with the closest "
+                 f"(|00>+e^(i {round(theta):+d} deg)|11>)/sqrt2 = {f:.3f}, >= {f_lo:.3f} (95%)  "
+                 f"{'entangled' if ok else 'NOT shown to be entangled'}")
+    metrics[name] = {**{bs: e[bs] for bs in BELL_PHASE_BASES}, "fidelity": f, "fidelity_lower95": f_lo,
+                     "phase_deg": theta, "entangled": ok}
+    return ok
+
+
 def _up(x: float, digits: int) -> str:
     """Upper bounds are rounded up, so a printed bound is never tighter than the computed one."""
     q = 10 ** digits
@@ -723,6 +829,9 @@ def setting_from_name(name: str) -> Setting:
         return Setting(f"bell-{parts[2]}", 1, basis=parts[3])
     import re
 
+    m = re.fullmatch(r"fdnc-bellp-(direct|mediated)-(ZZ|XX|YY|XY|YX)", name)
+    if m:
+        return Setting(f"bellp-{m[1]}", 1, basis=m[2])
     m = re.fullmatch(r"fdnc-(spam|mediated|direct)-k(\d+)-([01])([+-])", name)
     if not m:
         raise ValueError(f"not an fdnc circuit name: {name!r}")

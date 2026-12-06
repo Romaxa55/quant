@@ -161,10 +161,17 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
                       tags=[f"bytes={nbytes}"])
 
 
-def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096) -> Experiment:
+def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
+         preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted."""
     triple = F.check_triple(triple)
-    settings = F.plan(rounds)
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    settings = F.plan(rounds, preps=preps, phase_bell=phase_bell)
+    extra = {}
+    if tuple(preps) != F.SIGNS:
+        extra["preps"] = [F._prep_key(*p) for p in preps]
+    if phase_bell:
+        extra["bell"] = "phase-robust: ZZ, XX, YY, XY, YX, barrier before M's measurement"
 
     def analyze(ex: Execution) -> Report:
         res = F.analyze_strings(settings, [r.bitstrings or [] for r in ex.results], triple, window)
@@ -176,6 +183,6 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096) ->
         f"fdnc_{a}-{m}-{b}", [F.circuit(s, triple) for s in settings], analyze, shots=32768, memory=True,
         tags=[f"triple={a}-{m}-{b}", "rounds=" + ",".join(map(str, sorted(set(rounds))))],
         transpile=F.transpile_options(triple), save_shots=True,
-        meta={"triple": [a, m, b], "settings": [s.name for s in settings], "window": window,
+        meta={"triple": [a, m, b], "settings": [s.name for s in settings], "window": window, **extra,
               "shots_format": "per circuit: packbits of a shots x clbits bool matrix, column i = classical bit i"},
     )

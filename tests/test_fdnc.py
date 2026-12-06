@@ -1,4 +1,5 @@
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -197,14 +198,23 @@ def test_upper_bounds_are_rounded_up_and_never_negative():
 
 def test_circuits_keep_every_cz_on_pinned_tuna9_qubits():
     pm = generate_preset_pass_manager(backend=tuna9(), seed_transpiler=7, **F.transpile_options(TRIPLE))
-    for s in F.plan((1, 2)):
+    a, m, b = TRIPLE
+    for s in F.plan((1, 2)) + F.plan((1, 2), preps=((0, 0), (0, 1)), phase_bell=True):
         isa = pm.run(F.circuit(s, TRIPLE))
         assert "reset" not in isa.count_ops()
+        if s.mediated:
+            # bellp-mediated: a barrier on the target sits between CZ(M,B) and M's measurement; nowhere else
+            ops = [(inst.operation.name, {isa.find_bit(q).index for q in inst.qubits}) for inst in isa.data]
+            for r in range(s.rounds):
+                last_cz = [i for i, (n, qs) in enumerate(ops) if n == "cz" and qs == {m, b}][r]
+                meas = [i for i, (n, qs) in enumerate(ops) if n == "measure" and qs == {m}][r]
+                fenced = any(n == "barrier" and b in qs for n, qs in ops[last_cz + 1:meas])
+                assert fenced == (s.variant == "bellp-mediated"), s.name
         czs = [tuple(sorted(isa.find_bit(q).index for q in inst.qubits))
                for inst in isa.data if inst.operation.name == "cz"]
         if s.mediated:
             assert czs == [(0, 1), (1, 3)] * s.rounds
-        elif s.variant in ("direct", "bell-direct"):
+        elif s.variant in ("direct", "bell-direct", "bellp-direct"):
             assert czs == [(0, 1)] * s.rounds
         else:
             assert czs == []
@@ -432,3 +442,158 @@ def test_resume_records_sources_and_explains_a_full_rejection():
     got = match_qi_jobs([_rec(a, content="old"), _rec(b, content="old")], exp.circuits, expected)
     assert got.found == {} and got.rejected_files == 2
     assert any("Qiskit or the backend's Target changed" in n for n in got.notes)
+
+
+A0 = ((0, 0), (0, 1))
+
+
+def test_plan_with_preparations_and_phase_robust_bell():
+    sets = F.plan((1, 2, 4), preps=A0, phase_bell=True)
+    kinds = [s.variant for s in sets]
+    assert kinds.count("spam") == 2 and kinds.count("mediated") == 6 and kinds.count("direct") == 6
+    assert sorted(s.basis for s in sets if s.variant == "bellp-mediated") == sorted(F.BELL_PHASE_BASES)
+    assert len({s.name for s in sets}) == len(sets) == 24
+    assert all(F.setting_from_name(s.name) == s for s in sets)
+    assert {(s.sa, s.sb) for s in sets if s.variant in ("spam", *F.VARIANTS)} == set(A0)
+    assert F.plan((1, 2, 4)) == F.plan((1, 2, 4), preps=F.SIGNS, phase_bell=False)  # defaults unchanged
+    with pytest.raises(ValueError):
+        F.plan((1, 2), preps=[(0, 0)])
+    assert F.parse_preps("0+, 0-") == F.parse_preps("0-,0+") == A0
+    assert F.plan((1, 2), preps=A0[::-1]) == F.plan((1, 2), preps=A0)  # order does not change the shuffle
+    assert F.plan((1, 2), preps=F.SIGNS[::-1]) == F.plan((1, 2))
+    for bad in ("0+", "0+,2-", "0x,1+", "0+,0+"):
+        with pytest.raises(ValueError):
+            F.parse_preps(bad)
+
+
+def test_phase_robust_bell_circuit_runs_the_target_gate_before_the_mediator_is_measured():
+    a, m, b = TRIPLE
+    ops = F.build_ops(F.Setting("bellp-mediated", 1, basis="YX"), TRIPLE)
+    i = ops.index(("cx", m, b))
+    assert ops[i + 1] == ("barrier", a, m, b) and ops[i + 2] == ("mid", m, 0)
+    assert ops[-2:] == [("my", a, 1), ("mx", b, 2)]
+    legacy = F.build_ops(F.Setting("bell-mediated", 1, basis="ZZ"), TRIPLE)
+    assert legacy[legacy.index(("cx", m, b)) + 1] == ("mid", m, 0)  # earlier runs keep their exact circuits
+
+
+def test_fidelity_with_the_closest_phase():
+    th = math.radians(98)
+    e = {"ZZ": (0.8, 0.003), "XX": (0.8 * math.cos(th), 0.003), "YY": (-0.8 * math.cos(th), 0.003),
+         "XY": (0.8 * math.sin(th), 0.003), "YX": (0.8 * math.sin(th), 0.003)}
+    f, f_lo, theta = F.bell_fidelity_any_phase(e)
+    assert f == pytest.approx(0.85, abs=1e-6) and theta == pytest.approx(98, abs=0.01)
+    assert 0.5 < f_lo < f - 0.003
+    assert (e["XX"][0] + e["ZZ"][0]) / 2 < 0.5  # the Phi+ bound alone misses this entangled pair
+    mixed = {"ZZ": (1.0, 0.003), **{bs: (0.004, 0.003) for bs in ("XX", "YY", "XY", "YX")}}
+    f, f_lo, _ = F.bell_fidelity_any_phase(mixed)  # classical correlation plus noise: never shown entangled
+    assert f > 0.5 and f_lo <= 0.5
+
+
+def test_phase_robust_bound_takes_the_larger_component_error():
+    # u = <XX> - <YY> is sharp here, v = <XY> + <YX> is not: the margin must use v's error
+    e = {"ZZ": (0.0, 0.001), "XX": (0.95, 0.001), "YY": (-0.95, 0.001), "XY": (0.0, 0.003), "YX": (0.0, 0.003)}
+    f, f_lo, _ = F.bell_fidelity_any_phase(e)
+    assert f == pytest.approx(0.725)
+    assert f_lo == pytest.approx((1 - F.Z95 * 0.001) / 4 + (1.9 - F.RAYLEIGH_975 * math.sqrt(2 * 0.003 ** 2)) / 4)
+
+
+@pytest.mark.parametrize("zz", [1.0, 0.999, 0.9])
+def test_phase_robust_bound_keeps_its_level_on_separable_states(zz):
+    """(1 + ZZ)/4 + r/4 with r = 0 is at most 1/2; theta fitted to noise must not push it over in > 2.5%."""
+    n, reps = 131_072, 4_000
+    rng = np.random.default_rng(1)
+    truth = {"ZZ": zz, "XX": 0.0, "YY": 0.0, "XY": 0.0, "YX": 0.0}
+    hits = 0
+    for _ in range(reps):
+        e = {}
+        for bs, mean in truth.items():
+            m = 1 - 2 * rng.binomial(n, (1 - mean) / 2) / n
+            e[bs] = (m, math.sqrt(max(1 - m * m, 1e-12) / n))
+        hits += F.bell_fidelity_any_phase(e)[1] > 0.5
+    assert hits / reps < 0.025 + 3 * math.sqrt(0.025 * 0.975 / reps)
+
+
+def test_witness_circuits_never_get_the_phase_bell_barrier():
+    a, m, b = TRIPLE
+    for s in F.plan((1, 2, 4)) + F.plan((1, 2, 4), preps=((0, 0), (0, 1)), phase_bell=True):
+        if s.variant == "mediated":
+            ops = F.build_ops(s, TRIPLE)
+            assert all(ops[i + 1][0] == "mid" for i, op in enumerate(ops) if op == ("cx", m, b))
+
+
+def test_phase_robust_bell_and_preparations_on_ideal_simulator():
+    exp = X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True)
+    ex = make_target("ideal", seed=3).run(exp.circuits, 1_500, memory=True, transpile_options=exp.transpile)
+    report = exp.analyze(ex)
+    for name in ("mediated", "direct"):
+        bell = report.metrics[f"bellp-{name}"]
+        # <XY> and <YX> of the mediated pair need the Z_A^m correction too, or the fidelity falls to ~3/4
+        assert bell["fidelity"] == pytest.approx(1, abs=1e-3) and bell["entangled"]
+        assert bell["phase_deg"] == pytest.approx(0, abs=3)
+        for g in report.metrics[name]["groups"].values():
+            assert g["z"] == 1 and g["x"] == 1
+    assert report.metrics["preparations"] == ["0+", "0-"]
+    assert set(report.metrics["mediated"]["per_preparation"]) == {"0+", "0-"}
+    assert exp.meta["preps"] == ["0+", "0-"] and "bell" in exp.meta
+
+
+def test_phase_robust_plan_on_the_noise_model():
+    sets = F.plan((1, 2, 4), preps=A0, phase_bell=True)
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11), TRIPLE)
+    assert res.metrics["bellp-mediated"]["entangled"] and res.metrics["bellp-direct"]["entangled"]
+    assert any(line.startswith("Preparations: 0+, 0- only") for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)
+    noise = F.Noise(**{**TUNA_LIKE.__dict__, "joint": 0.03})
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, noise, 60_000, seed=5), TRIPLE)
+    med = res.metrics["mediated"]
+    assert med["lam"] == pytest.approx(0.03, abs=4 * med["lam_se"])
+    assert any(line.startswith("EXCESS") for line in res.lines)
+
+
+def test_analysis_restricted_to_preparations_and_inconsistent_runs():
+    sets = F.plan((1, 2))
+    bits = list(F.simulate(sets, TRIPLE, TUNA_LIKE, 20_000, seed=2))
+    res = F.analyze(sets, bits, TRIPLE, preps=A0)
+    assert res.metrics["preparations"] == ["0+", "0-"]
+    assert set(res.metrics["mediated"]["per_preparation"]) == {"0+", "0-"}
+    full = F.analyze(sets, bits, TRIPLE)
+    assert "preparations" not in full.metrics and len(full.metrics["mediated"]["per_preparation"]) == 4
+    i = next(i for i, s in enumerate(sets) if s.variant == "mediated" and s.rounds == 2 and s.sa == 1)
+    with pytest.raises(ValueError, match="differ from the no-gate"):
+        F.analyze(sets[:i] + sets[i + 1:], bits[:i] + bits[i + 1:], TRIPLE)
+    only = F.plan((1, 2), preps=A0)
+    only_bits = list(F.simulate(only, TRIPLE, TUNA_LIKE, 4_000, seed=3))
+    with pytest.raises(ValueError, match="not in this run"):
+        F.analyze(only, only_bits, TRIPLE, preps=A0 + ((1, 1),))
+
+
+def test_from_run_with_preparations_notes_a_choice_made_at_reanalysis(tmp_path, monkeypatch, capsys):
+    import json
+    from collections import Counter
+
+    from qlab import cli
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+
+    def saved(exp, seed):
+        sets = [F.setting_from_name(n) for n in exp.meta["settings"]]
+        strings = [_memory_strings(b) for b in F.simulate(sets, TRIPLE, TUNA_LIKE, 8_000, seed=seed)]
+        ex = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult(dict(Counter(st)), st) for st in strings], ["1"])
+        return cli._save(exp, ex, None)
+
+    path = saved(X.fdnc(TRIPLE, [1, 2]), 6)
+    assert cli.main(["fdnc", "--from-run", str(path), "--preps", "0+,0-", "--write-metrics"]) == 0
+    out = capsys.readouterr().out
+    assert "preparations restricted to 0+, 0-" in out and "Preparations: 0+, 0- only" in out
+    data = json.loads(path.read_text())
+    assert data["analysis"]["preps"] == ["0+", "0-"] and data["metrics"]["preparations"] == ["0+", "0-"]
+    assert "restricted" in data["analysis"]["note"]
+    assert cli.main(["fdnc", "--from-run", str(path), "--preps", "0+,2-"]) == 2
+
+    own = saved(X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True), 7)
+    assert cli.main(["fdnc", "--from-run", str(own)]) == 0
+    out = capsys.readouterr().out
+    assert "restricted" not in out and "Preparations: 0+, 0- only" in out and "bellp" not in out
+    assert cli.main(["fdnc", "--from-run", str(own), "--preps", "1+,1-"]) == 2
+    assert cli.main(["fdnc", "--from-run", str(own), "--phase-robust-bell"]) == 2
