@@ -182,14 +182,14 @@ def cmd_experiment(args) -> int:
             print(f"\nstopped waiting; job(s) {', '.join(submitted)} keep running on the provider side")
         return 130
 
-    path = None
+    path, save_failed = None, False
     if ex.is_hardware and not args.no_save:
         try:
             path = _save(exp, ex, None)
         except Exception as exc:
+            save_failed = True
             print(f"error: could not save the run ({type(exc).__name__}: {exc}); jobs {','.join(ex.job_ids)} "
                   "keep their results on the provider side", file=sys.stderr)
-            return 1
     try:
         report = exp.analyze(ex)
     except Exception as exc:
@@ -202,8 +202,13 @@ def cmd_experiment(args) -> int:
     if ex.quantum_seconds is not None:
         print(f"QPU time used: {ex.quantum_seconds:.1f} s")
     if path:
-        print(f"saved: {_save(exp, ex, report, path)}")
-    return 0
+        try:
+            print(f"saved: {_save(exp, ex, report, path)}")
+        except Exception as exc:
+            print(f"error: metrics not added to {path} ({type(exc).__name__}: {exc}); raw data is there",
+                  file=sys.stderr)
+            return 1
+    return 1 if save_failed else 0
 
 
 def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execution | None:
@@ -217,6 +222,7 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     got = fetch_qi_batches(ids, exp.circuits, expected=qi_circuit_files(exp.circuits, target.backend, exp.transpile),
                            backend_type_id=getattr(target.backend, "id", None))
     found = got.found
+    exp.meta["qi_resumed_from"] = dict(got.source)  # circuit -> earlier batch; the rest ran in this invocation
     for note in got.notes:
         print(f"  {note}", flush=True)
     if got.pending:
@@ -261,7 +267,7 @@ def _fdnc_from_run(args) -> int:
     except (OSError, KeyError, ValueError) as exc:
         print(f"error: {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    print(f"\n== re-analysis of {path.name} ({data['backend']}, jobs {','.join(data['job_ids'])})"
+    print(f"\n== re-analysis of {path.name} ({data.get('backend', '?')}, jobs {','.join(data.get('job_ids', []))})"
           + (f"; {note}" if note else "") + " ==")
     for line in res.lines:
         print(line)

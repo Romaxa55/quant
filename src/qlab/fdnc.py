@@ -524,7 +524,7 @@ def _variant(name: str, target: str, parts: dict[tuple[int, int, int], tuple[np.
     ks = sorted({k for k, _, _ in parts})
     groups = {k: _stats([v for (kk, _, _), v in parts.items() if kk == k], window) for k in ks}
     groups[0] = _stats(spam, window)
-    fit = _lam_fit(groups)
+    fit = _lam_fit(groups, f"{name}, all preparations")
     lam, lam_se = _per_round(fit)
 
     per_prep, dropped = {}, []
@@ -624,7 +624,12 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         parts = {(s.rounds, s.sa, s.sb): _zx(s, arr, target)
                  for s, arr in zip(settings, bits, strict=True) if s.variant == name}
         if parts:
-            variants[name] = _variant(name, target, parts, [_zx(s, arr, target) for s, arr in spam], window)
+            try:
+                variants[name] = _variant(name, target, parts, [_zx(s, arr, target) for s, arr in spam], window)
+            except ValueError as exc:
+                if name != "direct":
+                    raise
+                ref_flags.append(f"no usable direct-gate fit: {exc}")  # a broken reference blocks only comparisons
 
     for name, v in variants.items():
         ks = "  ".join(f"k={k}: {v.groups[k].lam:+.4f}" for k in sorted(v.groups))

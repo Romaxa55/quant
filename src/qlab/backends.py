@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from qiskit import QuantumCircuit
 from qiskit.transpiler import generate_preset_pass_manager
@@ -171,6 +171,8 @@ class QIFetch:
     found: dict[str, RunResult]
     notes: list[str]
     pending: list[str]  # circuit names still queued or running
+    source: dict[str, int] = field(default_factory=dict)  # circuit name -> batch it was taken from
+    rejected_files: int = 0  # completed jobs that ran a different file than this code submits
 
 
 def qi_circuit_files(circuits: Sequence[QuantumCircuit], backend, options: dict | None = None) -> dict[str, str]:
@@ -188,6 +190,7 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
     source: dict[str, int] = {}
     notes: list[str] = []
     pending: list[str] = []
+    rejected = 0
 
     def bits(value: str, name: str) -> str:
         return format(int(value, 2), f"0{width[name]}b")
@@ -202,6 +205,7 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
         elif r.status != "completed":
             notes.append(f"{where}: {r.name} is {r.status}; it will be submitted again")
         elif expected is not None and r.content != expected[r.name]:
+            rejected += 1
             notes.append(f"{where}: {r.name} ran a different file (other qubits, backend or code version); "
                          "not used, it will be submitted again")
         elif not r.raw or not r.results:
@@ -213,7 +217,10 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
             found[r.name] = RunResult(counts={bits(k, r.name): int(v) for k, v in r.results.items()},
                                       bitstrings=[bits(v, r.name) for v in r.raw])
             source[r.name] = r.batch
-    return QIFetch(found, notes, pending)
+    if rejected and not found:
+        notes.append("every finished job ran a different file: if the batches are the right ones, Qiskit or the "
+                     "backend's Target changed since they were submitted; resubmitting all of them")
+    return QIFetch(found, notes, pending, source, rejected)
 
 
 def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit], *,

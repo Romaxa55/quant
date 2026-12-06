@@ -405,3 +405,30 @@ def test_from_run_reports_bad_input_instead_of_a_traceback(tmp_path, monkeypatch
     assert cli.main(["fdnc", "--from-run", str(path), "--write-metrics"]) == 2
     assert "carries a note" in capsys.readouterr().err
     assert json.loads(path.read_text())["metrics"] is None
+
+
+def test_broken_direct_reference_does_not_block_the_mediated_verdict():
+    sets = F.plan((1, 2, 4))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 40_000, seed=13)
+    rng = np.random.default_rng(4)
+    for i, s in enumerate(sets):
+        if s.variant == "direct" and s.rounds == 4:  # the reference loses its signal entirely at k=4
+            bits[i][:, s.n_mid:s.n_mid + 2] = rng.random((len(bits[i]), 2)) < 0.5
+    res = F.analyze(sets, bits, TRIPLE)
+    assert any("direct, all preparations, k=4" in f for f in res.metrics["reference_flags"])
+    assert res.metrics["flags"] == [] and "direct" not in res.metrics
+    assert any(line.startswith("Not detected") for line in res.lines)
+    assert "c_vs_gate_error_upper95" not in res.metrics
+
+
+def test_resume_records_sources_and_explains_a_full_rejection():
+    from qlab.backends import match_qi_jobs
+
+    exp = X.fdnc(TRIPLE, [1, 2])
+    a, b = (qc.name for qc in exp.circuits[:2])
+    expected = {qc.name: "ok" for qc in exp.circuits}
+    got = match_qi_jobs([_rec(a, batch=5), _rec(b, batch=6)], exp.circuits, expected)
+    assert got.source == {a: 5, b: 6} and got.rejected_files == 0
+    got = match_qi_jobs([_rec(a, content="old"), _rec(b, content="old")], exp.circuits, expected)
+    assert got.found == {} and got.rejected_files == 2
+    assert any("Qiskit or the backend's Target changed" in n for n in got.notes)
