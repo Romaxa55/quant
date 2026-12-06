@@ -1,5 +1,6 @@
 import itertools
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -194,6 +195,37 @@ def test_upper_bounds_are_rounded_up_and_never_negative():
     sets = F.plan((1, 2))
     res = F.analyze(sets, F.simulate(sets, TRIPLE, F.Noise(p2=0.0, readout=0.02), 20_000, seed=8), TRIPLE)
     assert res.metrics["w_markov_upper95"] >= 0
+
+
+def test_lower_bounds_are_rounded_down():
+    assert F._down(0.68155, 3) == "0.681" and F._down(0.013452, 4) == "0.0134"
+    assert F._down(-0.0430145, 3) == "-0.044" and F._down(0.25, 2) == "0.25" and F._down(0.29, 2) == "0.29"
+    assert F._down(-0.0, 3) == "0.000" and F._down(-0.0004, 3) == "-0.001"
+
+
+RUNS = Path(__file__).resolve().parent.parent / "runs"
+
+
+@pytest.mark.parametrize("name, rounds, printed", [
+    ("20261206-053653-fdnc_4-2-5-qi_Tuna-9.json", [1, 2],
+     ["(A,B): <XX>=+0.623 <ZZ>=+0.740  ->  Bell fidelity >= 0.681 +-", "(0.0167, >= 0.0148)"]),
+    ("20261206-120303-fdnc_6-3-1-qi_Tuna-9.json", None, ["Bell fidelity >= -0.044 +-"]),
+    ("20261206-135438-fdnc_4-2-5-qi_Tuna-9.json", None, ["= 0.817, >= 0.813 (95%)", "(0.0140, >= 0.0134)"]),
+])
+def test_saved_hardware_runs_print_the_lower_bounds_quoted_in_readme(name, rounds, printed):
+    sets, bits, triple, data = F.load_run(RUNS / name)
+    if rounds:
+        sets, bits = F.select_rounds(sets, bits, rounds)
+    out = "\n".join(F.analyze(sets, bits, triple, data["meta"].get("window", 4096)).lines)
+    for text in printed:
+        assert text in out
+
+
+def test_phase_robust_bound_is_printed_rounded_down(monkeypatch):
+    monkeypatch.setattr(F, "bell_fidelity_any_phase", lambda e: (0.9, 0.81396, 10.0))
+    sets = F.plan((1, 2), preps=A0, phase_bell=True)
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 4096, seed=3), TRIPLE)
+    assert sum("= 0.900, >= 0.813 (95%)" in line for line in res.lines) == 2
 
 
 def test_circuits_keep_every_cz_on_pinned_tuna9_qubits():

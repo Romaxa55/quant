@@ -649,7 +649,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             ok = entangled[name] = f_lo - Z95 * f_se > 0.5
             pair = "A,B" if name.endswith("mediated") else "A,M"
             lines.append(f"Entanglement check, {name[5:]:8s} ({pair}): <XX>={e['XX'][0]:+.3f} <ZZ>={e['ZZ'][0]:+.3f}"
-                         f"  ->  Bell fidelity >= {f_lo:.3f} +- {Z95 * f_se:.3f}  "
+                         f"  ->  Bell fidelity >= {_down(f_lo, 3)} +- {Z95 * f_se:.3f}  "
                          f"{'entangled' if ok else 'NOT shown to be entangled'}")
             metrics[name] = {"XX": e["XX"], "ZZ": e["ZZ"], "fidelity_lower": f_lo, "fidelity_se": f_se,
                              "entangled": ok}
@@ -736,7 +736,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             if den > 0:
                 c_hi = metrics["c_vs_gate_error_upper95"] = num / den
                 lines.append(f"Relative to the direct gate's detected error per round ({dire.p_detect:.4f}, "
-                             f">= {den:.4f}): c < {_up(c_hi, 2)} (95%). This is the abstract's wording; "
+                             f">= {_down(den, 4)}): c < {_up(c_hi, 2)} (95%). This is the abstract's wording; "
                              "§2.2 defines t as a channel-component weight, not the total gate error.")
                 if c_hi >= 1:
                     lines.append("  The bound does not exclude a weight comparable to the gate error.")
@@ -809,7 +809,7 @@ def _phase_bell_check(name: str, settings: Sequence[Setting], bits: Sequence[np.
     pair = "A,B" if name.endswith("mediated") else "A,M"
     corr = " ".join(f"<{bs}>={e[bs][0]:+.3f}" for bs in BELL_PHASE_BASES)
     lines.append(f"Entanglement check, {name[6:]:8s} ({pair}): {corr}  ->  fidelity with the closest "
-                 f"(|00>+e^(i {round(theta):+d} deg)|11>)/sqrt2 = {f:.3f}, >= {f_lo:.3f} (95%)  "
+                 f"(|00>+e^(i {round(theta):+d} deg)|11>)/sqrt2 = {f:.3f}, >= {_down(f_lo, 3)} (95%)  "
                  f"{'entangled' if ok else 'NOT shown to be entangled'}")
     metrics[name] = {**{bs: e[bs] for bs in BELL_PHASE_BASES}, "fidelity": f, "fidelity_lower95": f_lo,
                      "phase_deg": theta, "entangled": ok}
@@ -820,6 +820,12 @@ def _up(x: float, digits: int) -> str:
     """Upper bounds are rounded up, so a printed bound is never tighter than the computed one."""
     q = 10 ** digits
     return f"{math.ceil(x * q - 1e-9) / q:.{digits}f}"
+
+
+def _down(x: float, digits: int) -> str:
+    """Lower bounds are rounded down, so a printed bound is never tighter than the computed one."""
+    q = 10 ** digits
+    return f"{math.floor(x * q + 1e-9) / q + 0.0:.{digits}f}"
 
 
 def setting_from_name(name: str) -> Setting:
