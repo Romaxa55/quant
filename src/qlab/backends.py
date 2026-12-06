@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from qiskit import QuantumCircuit
 from qiskit.transpiler import generate_preset_pass_manager
 
 IBM_KEYCHAIN_SERVICE = "ibm-quantum-api-key"
 QI_RESULT_TIMEOUT_S = 6 * 3600.0
+RESULT_RETRIES = 5  # network hiccups while waiting for a job are retried, the job keeps running remotely
 
 OnSubmit = Callable[[str], None]
 
@@ -48,8 +51,10 @@ class Execution:
     quantum_seconds: float | None = None
 
 
-def _transpile(circuits: Sequence[QuantumCircuit], backend) -> list[QuantumCircuit]:
-    pm = generate_preset_pass_manager(optimization_level=2, backend=backend, seed_transpiler=7)
+def _transpile(circuits: Sequence[QuantumCircuit], backend, options: dict | None = None) -> list[QuantumCircuit]:
+    """Default: optimisation level 2. Experiments that pin physical qubits pass their own options."""
+    opts = {"optimization_level": 2, **(options or {})}
+    pm = generate_preset_pass_manager(backend=backend, seed_transpiler=7, **opts)
     return pm.run(list(circuits))
 
 
@@ -80,13 +85,14 @@ class BackendTarget:
         return self.backend.num_qubits
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
-            tags: Sequence[str] = (), on_submit: OnSubmit | None = None) -> Execution:
+            tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
+            transpile_options: dict | None = None) -> Execution:
         if memory and not self.supports_memory:
             raise TargetError(f"{self.spec}: backend does not return per-shot data")
         max_shots = getattr(self.backend, "max_shots", None)
         if max_shots:
             shots = min(shots, max_shots)
-        isa = _transpile(circuits, self.backend)
+        isa = _transpile(circuits, self.backend, transpile_options)
         chunk = self.max_circuits or getattr(self.backend, "max_circuits", None) or len(isa)
 
         run_opts: dict = {"shots": shots, "memory": memory}
@@ -103,17 +109,160 @@ class BackendTarget:
             job_ids.append(job_id)
             if on_submit:
                 on_submit(job_id)
-            try:
-                res = job.result(timeout=self.result_timeout) if self.result_timeout else job.result()
-            except Exception as exc:
-                raise TargetError(f"job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}") from exc
+            res = self._wait(job, job_id, job_ids)
             for i, circ in enumerate(part):
-                rr = RunResult(
-                    counts=dict(res.get_counts(i)),
-                    bitstrings=list(res.get_memory(i)) if memory else None,
-                )
+                try:
+                    rr = RunResult(
+                        counts=dict(res.get_counts(i)),
+                        bitstrings=list(res.get_memory(i)) if memory else None,
+                    )
+                except Exception as exc:  # one failed circuit fails the whole result object
+                    raise TargetError(f"circuit {circ.name!r} in job {job_id}: {type(exc).__name__}: {exc}"
+                                      f"{self._resume_hint(job_ids)}") from exc
                 results.append(_check_counts(rr, circ))
         return Execution(self.spec, self.backend.name, self.is_hardware, results, job_ids)
+
+    def _resume_hint(self, job_ids: Sequence[str]) -> str:
+        return (f"; submitted so far: {','.join(job_ids)} (resume with --qi-batches)"
+                if self.spec.startswith("qi:") else "")
+
+    def _wait(self, job, job_id: str, job_ids: Sequence[str]):
+        deadline = time.monotonic() + self.result_timeout if self.result_timeout else None
+        for attempt in range(RESULT_RETRIES):
+            try:
+                if deadline is None:
+                    return job.result()
+                return job.result(timeout=max(1.0, deadline - time.monotonic()))
+            except Exception as exc:
+                if _transient(exc) and attempt < RESULT_RETRIES - 1:
+                    pause = 30 * (attempt + 1)
+                    print(f"network error while waiting for job {job_id} ({type(exc).__name__}); "
+                          f"retrying in {pause}s", file=sys.stderr, flush=True)
+                    time.sleep(pause)
+                    continue
+                raise TargetError(f"job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}"
+                                  f"{self._resume_hint(job_ids)}") from exc
+        raise AssertionError("unreachable")
+
+
+def _transient(exc: BaseException) -> bool:
+    """Worth retrying: connection trouble, server errors (5xx) and rate limits; not 4xx such as 401."""
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        return status >= 500 or status == 429
+    return isinstance(exc, (OSError, TimeoutError)) or type(exc).__module__.startswith("aiohttp")
+
+
+@dataclass
+class QIJobRecord:
+    """One job of a Quantum Inspire batch, as stored on the platform."""
+
+    batch: int
+    job: int
+    name: str
+    status: str  # JobStatus value: planned, running, completed, cancelled, failed
+    content: str  # the cQASM file that was submitted
+    results: dict[str, int] | None = None
+    raw: list[str] | None = None
+
+
+@dataclass
+class QIFetch:
+    found: dict[str, RunResult]
+    notes: list[str]
+    pending: list[str]  # circuit names still queued or running
+    source: dict[str, int] = field(default_factory=dict)  # circuit name -> batch it was taken from
+    rejected_files: int = 0  # completed jobs that ran a different file than this code submits
+
+
+def qi_circuit_files(circuits: Sequence[QuantumCircuit], backend, options: dict | None = None) -> dict[str, str]:
+    """The cQASM files this code submits for the circuits (what QIJob uploads), keyed by circuit name."""
+    from qiskit_quantuminspire import cqasm
+
+    return {qc.name: cqasm.dumps(qc) for qc in _transpile(circuits, backend, options)}
+
+
+def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCircuit],
+                  expected: dict[str, str] | None = None) -> QIFetch:
+    """Earlier jobs -> results by circuit name. A job is used only if it ran exactly the file this code submits."""
+    width = {qc.name: (qc.num_clbits or qc.num_qubits) for qc in circuits}
+    found: dict[str, RunResult] = {}
+    source: dict[str, int] = {}
+    notes: list[str] = []
+    pending: list[str] = []
+    rejected = 0
+
+    def bits(value: str, name: str) -> str:
+        return format(int(value, 2), f"0{width[name]}b")
+
+    for r in records:
+        where = f"batch {r.batch} job {r.job}"
+        if r.name not in width:
+            notes.append(f"{where}: circuit {r.name!r} is not part of this experiment")
+        elif r.status in ("planned", "running"):
+            pending.append(r.name)
+            notes.append(f"{where}: {r.name} is {r.status}")
+        elif r.status != "completed":
+            notes.append(f"{where}: {r.name} is {r.status}; it will be submitted again")
+        elif expected is not None and r.content != expected[r.name]:
+            rejected += 1
+            notes.append(f"{where}: {r.name} ran a different file (other qubits, backend or code version); "
+                         "not used, it will be submitted again")
+        elif not r.raw or not r.results:
+            notes.append(f"{where}: {r.name} has no per-shot data; it will be submitted again")
+        elif r.name in found:
+            raise TargetError(f"{r.name} finished in batch {source[r.name]} and again in batch {r.batch}; "
+                              "pass only one of them to --qi-batches")
+        else:
+            found[r.name] = RunResult(counts={bits(k, r.name): int(v) for k, v in r.results.items()},
+                                      bitstrings=[bits(v, r.name) for v in r.raw])
+            source[r.name] = r.batch
+    if rejected and not found:
+        notes.append("every finished job ran a different file: if the batches are the right ones, Qiskit or the "
+                     "backend's Target changed since they were submitted; resubmitting all of them")
+    return QIFetch(found, notes, pending, source, rejected)
+
+
+def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit], *,
+                     expected: dict[str, str] | None = None, backend_type_id: int | None = None) -> QIFetch:
+    """Results of Quantum Inspire batch jobs submitted earlier; see match_qi_jobs for what is accepted."""
+    from compute_api_client import ApiClient, BatchJobsApi, FilesApi, JobsApi, JobStatus, ResultsApi
+    from qi2_shared.client import config
+    from qi2_shared.pagination import PageReader
+    from qi2_shared.utils import run_async
+
+    names = {qc.name for qc in circuits}
+
+    async def fetch() -> list[QIJobRecord]:
+        records: list[QIJobRecord] = []
+        async with ApiClient(config()) as client:
+            batch_api, jobs_api = BatchJobsApi(client), JobsApi(client)
+            files_api, results_api = FilesApi(client), ResultsApi(client)
+            for bid in batch_ids:
+                batches = await PageReader().get_all(batch_api.read_batch_jobs_batch_jobs_get, id=int(bid))
+                if not batches:
+                    raise TargetError(f"batch {bid} not found in this Quantum Inspire account")
+                if backend_type_id is not None and batches[0].backend_type_id != backend_type_id:
+                    raise TargetError(f"batch {bid} ran on backend type {batches[0].backend_type_id}, "
+                                      f"the target is backend type {backend_type_id}")
+                for job in await PageReader().get_all(jobs_api.read_jobs_jobs_get, batch_job_id=int(bid)):
+                    file = await files_api.read_file_files_id_get(id=job.file_id)
+                    rec = QIJobRecord(int(bid), job.id, file.name or "", job.status.value, file.content)
+                    if rec.name in names and job.status == JobStatus.COMPLETED:
+                        res = await PageReader().get_all(results_api.read_results_by_job_id_results_job_job_id_get,
+                                                         job_id=job.id)
+                        if res:
+                            rec.results, rec.raw = dict(res[0].results), list(res[0].raw_data or [])
+                    records.append(rec)
+        return records
+
+    try:
+        records = run_async(fetch())
+    except TargetError:
+        raise
+    except Exception as exc:
+        raise TargetError(f"fetching Quantum Inspire batches {list(batch_ids)}: {type(exc).__name__}: {exc}") from exc
+    return match_qi_jobs(records, circuits, expected)
 
 
 def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool) -> list[RunResult]:
@@ -146,10 +295,11 @@ class IBMTarget:
         return self.backend.num_qubits
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
-            tags: Sequence[str] = (), on_submit: OnSubmit | None = None) -> Execution:
+            tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
+            transpile_options: dict | None = None) -> Execution:
         from qiskit_ibm_runtime import SamplerV2
 
-        isa = _transpile(circuits, self.backend)
+        isa = _transpile(circuits, self.backend, transpile_options)
         sampler = SamplerV2(mode=self.backend)
         sampler.options.dynamical_decoupling.enable = True
         sampler.options.environment.job_tags = ["qlab", *tags]

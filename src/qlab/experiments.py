@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from qiskit import QuantumCircuit
 
 from qlab import circuits as C
+from qlab import fdnc as F
 from qlab.backends import Execution
 
 CLASSICAL_CHSH_BOUND = 2.0
@@ -32,6 +33,9 @@ class Experiment:
     shots: int = 4096
     memory: bool = False
     tags: list[str] = field(default_factory=list)
+    transpile: dict = field(default_factory=dict)  # e.g. pinned physical qubits
+    save_shots: bool = False  # keep every shot in runs/*.json (open data), not only the counts
+    meta: dict = field(default_factory=dict)
 
 
 def _top(counts: dict[str, int], k: int = 8) -> list[str]:
@@ -155,3 +159,23 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
 
     return Experiment(f"qrng{nbytes}", [C.qrng(qubits)], analyze, shots=shots, memory=True,
                       tags=[f"bytes={nbytes}"])
+
+
+def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096) -> Experiment:
+    """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted."""
+    triple = F.check_triple(triple)
+    settings = F.plan(rounds)
+
+    def analyze(ex: Execution) -> Report:
+        res = F.analyze_strings(settings, [r.bitstrings or [] for r in ex.results], triple, window)
+        return Report("Kalai fully depolarizing noise conjecture (arXiv:2609.33508): mediated vs direct CNOT",
+                      res.lines, res.metrics)
+
+    a, m, b = triple
+    return Experiment(
+        f"fdnc_{a}-{m}-{b}", [F.circuit(s, triple) for s in settings], analyze, shots=32768, memory=True,
+        tags=[f"triple={a}-{m}-{b}", "rounds=" + ",".join(map(str, sorted(set(rounds))))],
+        transpile=F.transpile_options(triple), save_shots=True,
+        meta={"triple": [a, m, b], "settings": [s.name for s in settings], "window": window,
+              "shots_format": "per circuit: packbits of a shots x clbits bool matrix, column i = classical bit i"},
+    )
