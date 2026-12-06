@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -20,6 +22,7 @@ from qiskit.transpiler import generate_preset_pass_manager
 
 IBM_KEYCHAIN_SERVICE = "ibm-quantum-api-key"
 QI_RESULT_TIMEOUT_S = 6 * 3600.0
+RESULT_RETRIES = 5  # network hiccups while waiting for a job are retried, the job keeps running remotely
 
 OnSubmit = Callable[[str], None]
 
@@ -106,10 +109,7 @@ class BackendTarget:
             job_ids.append(job_id)
             if on_submit:
                 on_submit(job_id)
-            try:
-                res = job.result(timeout=self.result_timeout) if self.result_timeout else job.result()
-            except Exception as exc:
-                raise TargetError(f"job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}") from exc
+            res = self._wait(job, job_id, job_ids)
             for i, circ in enumerate(part):
                 rr = RunResult(
                     counts=dict(res.get_counts(i)),
@@ -117,6 +117,68 @@ class BackendTarget:
                 )
                 results.append(_check_counts(rr, circ))
         return Execution(self.spec, self.backend.name, self.is_hardware, results, job_ids)
+
+    def _wait(self, job, job_id: str, job_ids: Sequence[str]):
+        for attempt in range(RESULT_RETRIES):
+            try:
+                return job.result(timeout=self.result_timeout) if self.result_timeout else job.result()
+            except Exception as exc:
+                transient = isinstance(exc, (OSError, TimeoutError)) or type(exc).__module__.startswith("aiohttp")
+                if transient and attempt < RESULT_RETRIES - 1:
+                    pause = 30 * (attempt + 1)
+                    print(f"network error while waiting for job {job_id} ({type(exc).__name__}); "
+                          f"retrying in {pause}s", file=sys.stderr, flush=True)
+                    time.sleep(pause)
+                    continue
+                resume = (f"; submitted so far: {','.join(job_ids)} (resume with --qi-batches)"
+                          if self.spec.startswith("qi:") else "")
+                raise TargetError(f"job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}{resume}") from exc
+        raise AssertionError("unreachable")
+
+
+def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit]) -> tuple[dict[str, RunResult], list[str]]:
+    """Results of Quantum Inspire batch jobs submitted earlier, matched to circuits by name.
+
+    Returns (results by circuit name, notes about jobs that are not usable yet: still queued/running or failed).
+    """
+    from compute_api_client import ApiClient, FilesApi, JobsApi, JobStatus, ResultsApi
+    from qi2_shared.client import config
+    from qi2_shared.pagination import PageReader
+    from qi2_shared.utils import run_async
+
+    width = {qc.name: (qc.num_clbits or qc.num_qubits) for qc in circuits}
+
+    def bits(value: str, name: str) -> str:
+        return format(int(value, 2), f"0{width[name]}b")
+
+    async def fetch():
+        found: dict[str, RunResult] = {}
+        notes: list[str] = []
+        async with ApiClient(config()) as client:
+            jobs_api, files_api, results_api = JobsApi(client), FilesApi(client), ResultsApi(client)
+            for bid in batch_ids:
+                for job in await PageReader().get_all(jobs_api.read_jobs_jobs_get, batch_job_id=int(bid)):
+                    name = (await files_api.read_file_files_id_get(id=job.file_id)).name
+                    if name not in width:
+                        notes.append(f"batch {bid}: job {job.id} runs circuit {name!r}, not part of this experiment")
+                        continue
+                    if job.status != JobStatus.COMPLETED:
+                        notes.append(f"batch {bid}: {name} is {job.status.value}")
+                        continue
+                    res = await PageReader().get_all(results_api.read_results_by_job_id_results_job_job_id_get,
+                                                     job_id=job.id)
+                    if not res or not res[0].raw_data:
+                        notes.append(f"batch {bid}: {name} has no per-shot data")
+                        continue
+                    r = res[0]
+                    found[name] = RunResult(counts={bits(k, name): int(v) for k, v in r.results.items()},
+                                            bitstrings=[bits(v, name) for v in r.raw_data])
+        return found, notes
+
+    try:
+        return run_async(fetch())
+    except Exception as exc:
+        raise TargetError(f"fetching Quantum Inspire batches {list(batch_ids)}: {type(exc).__name__}: {exc}") from exc
 
 
 def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool) -> list[RunResult]:

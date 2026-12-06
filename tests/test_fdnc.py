@@ -93,6 +93,25 @@ def test_preparation_dependent_correlation_is_flagged():
     assert any(line.startswith("NO VERDICT") for line in res.lines)
 
 
+def test_flag_on_the_direct_gate_withholds_only_the_ratio_that_uses_it():
+    """Hardware run 977810-977831: the direct gate's lam depended on the input (p = 5e-5), the mediated pair's did not."""
+    sets = F.plan((1, 2))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=9)
+    rng = np.random.default_rng(0)
+    for i, s in enumerate(sets):
+        if s.variant == "direct" and s.sa == 1:
+            hit = rng.random(len(bits[i])) < 0.02 * s.rounds
+            bits[i][hit, s.n_mid] ^= True
+            bits[i][hit, s.n_mid + 1] ^= True
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["flags"] == []
+    assert any("direct: lam differs between preparations" in f for f in res.metrics["direct_flags"])
+    assert not any(line.startswith("NO VERDICT") for line in res.lines)
+    assert any(line.startswith("No joint depolarizing part") for line in res.lines)
+    assert any("§2.2" in line and "withheld" in line for line in res.lines)
+    assert "c_vs_direct_joint_upper95" not in res.metrics
+
+
 def test_circuits_keep_every_cz_on_pinned_tuna9_qubits():
     pm = generate_preset_pass_manager(backend=tuna9(), seed_transpiler=7, **F.transpile_options(TRIPLE))
     for s in F.plan((1, 2)):
@@ -167,3 +186,48 @@ def test_plan_rejects_bad_input_and_is_shuffled():
     assert len(sets) == 4 + 2 * (2 * 4 + 2)
     assert [s.variant for s in sets] != sorted(s.variant for s in sets)
     assert F.plan([1, 2]) == sets  # seeded: the saved meta maps results back
+
+
+def test_setting_names_roundtrip_and_round_selection():
+    sets = F.plan([1, 2, 4])
+    assert [F.setting_from_name(s.name) for s in sets] == sets
+    bits = F.simulate(sets, TRIPLE, F.Noise(), 10, seed=0)
+    kept, _ = F.select_rounds(sets, bits, [1, 2])
+    assert all(s.rounds in (1, 2) for s in kept if s.variant in F.VARIANTS)
+    assert sum(s.variant == "spam" for s in kept) == 4 and sum(s.variant.startswith("bell") for s in kept) == 4
+    with pytest.raises(ValueError):
+        F.setting_from_name("fdnc-mediated-k1-2+")
+
+
+def _memory_strings(bits: np.ndarray) -> list[str]:
+    n = bits.shape[1]
+    raw = (bits[:, ::-1].astype(np.uint8) + ord("0")).tobytes().decode()
+    return [raw[i:i + n] for i in range(0, len(raw), n)]
+
+
+def test_saved_run_is_reanalysed_and_written_as_strict_json(tmp_path, monkeypatch):
+    import json
+    from collections import Counter
+
+    from qlab import cli
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+    exp = X.fdnc(TRIPLE, [1, 2, 4])
+    sets = [F.setting_from_name(n) for n in exp.meta["settings"]]
+    strings = [_memory_strings(b) for b in F.simulate(sets, TRIPLE, TUNA_LIKE, 20_000, seed=4)]
+    ex = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult(dict(Counter(st)), st) for st in strings], ["1"])
+    path = cli._save(exp, ex, None)
+    before = json.loads(path.read_text())
+
+    assert cli.main(["fdnc", "--from-run", str(path), "--use-rounds", "1,2", "--write-metrics"]) == 0
+
+    def reject(constant):
+        raise AssertionError(f"non-strict JSON: {constant}")
+
+    data = json.loads(path.read_text(), parse_constant=reject)
+    assert data["shots"] == before["shots"] and data["meta"] == before["meta"]
+    assert data["analysis"]["use_rounds"] == [1, 2]
+    assert data["metrics"]["mediated"]["fit"]["dof"] == 0 and data["metrics"]["mediated"]["fit_p"] is None
+    assert data["metrics"]["flags"] == [] and data["metrics"]["lam_sigma"] < 3
+    assert cli._finite({"a": [float("nan"), 1.0, float("inf")]}) == {"a": [None, 1.0, None]}

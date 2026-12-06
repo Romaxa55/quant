@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -17,6 +18,7 @@ from qlab.backends import (
     TargetError,
     fake_backends,
     fetch_ibm_job,
+    fetch_qi_batches,
     ibm_service,
     make_target,
     qi_provider,
@@ -59,6 +61,23 @@ def _ints(text: str, n: int | None = None) -> list[int]:
     return vals
 
 
+def _finite(x):
+    """NaN and infinities become null: strict JSON, readable by jq and browsers."""
+    if isinstance(x, float):
+        return x if math.isfinite(x) else None
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_finite(v) for v in x]
+    return x
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(_finite(data), indent=2, ensure_ascii=False, allow_nan=False))
+    tmp.replace(path)
+
+
 def _save(exp: X.Experiment, ex: Execution, report: X.Report | None, path: Path | None = None) -> Path:
     """Write the run; called once before the analysis (raw data is never lost) and again with metrics."""
     if path is None:
@@ -66,8 +85,7 @@ def _save(exp: X.Experiment, ex: Execution, report: X.Report | None, path: Path 
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         path = out_dir / f"{stamp}-{exp.name}-{re.sub(r'[^A-Za-z0-9_-]+', '_', ex.target)}.json"
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps({
+    _write_json(path, {
         "time": datetime.now().isoformat(timespec="seconds"),
         "experiment": exp.name,
         "target": ex.target,
@@ -80,8 +98,7 @@ def _save(exp: X.Experiment, ex: Execution, report: X.Report | None, path: Path 
         **({"meta": exp.meta} if exp.meta else {}),
         **({"shots": [F.pack(F.bits_from_strings(r.bitstrings or [], qc.num_clbits))
                       for r, qc in zip(ex.results, exp.circuits, strict=True)]} if exp.save_shots else {}),
-    }, indent=2, ensure_ascii=False))
-    tmp.replace(path)
+    })
     return path
 
 
@@ -97,6 +114,8 @@ def cmd_experiment(args) -> int:
     shots = args.shots or exp.shots
     if getattr(args, "stim", False):
         return _fdnc_stim(args, exp, shots)
+    if getattr(args, "from_run", None):
+        return _fdnc_from_run(args)
     if args.draw:
         for qc in exp.circuits:
             print(f"--- {qc.name}")
@@ -126,8 +145,13 @@ def cmd_experiment(args) -> int:
             shots = min(shots, getattr(target.backend, "max_shots", None) or shots)
             print(f"target {args.target} -> backend {target.backend.name} ({target.num_qubits} qubits), "
                   f"{len(exp.circuits)} circuit(s) x {shots} shots", flush=True)
-            ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
-                            on_submit=on_submit, transpile_options=exp.transpile)
+            if args.qi_batches:
+                ex = _resume_qi(args, exp, target, shots, on_submit)
+                if ex is None:
+                    return 3
+            else:
+                ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
+                                on_submit=on_submit, transpile_options=exp.transpile)
     except (TargetError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -152,6 +176,60 @@ def cmd_experiment(args) -> int:
         print(f"QPU time used: {ex.quantum_seconds:.1f} s")
     if path:
         print(f"saved: {_save(exp, ex, report, path)}")
+    return 0
+
+
+def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execution | None:
+    """Collect finished circuits from earlier QI batch jobs, submit only the ones that never ran."""
+    if not args.target.startswith("qi:"):
+        raise TargetError("--qi-batches works only with a Quantum Inspire target")
+    ids = _ints(args.qi_batches)
+    found, notes = fetch_qi_batches(ids, exp.circuits)
+    for note in notes:
+        print(f"  {note}", flush=True)
+    names = [qc.name for qc in exp.circuits]
+    if len(set(names)) != len(names):
+        raise TargetError("circuit names are not unique; cannot match earlier results")
+    pending = [n for n in notes if n.endswith(("planned", "running"))]
+    if pending:
+        print(f"{len(pending)} circuit(s) still queued or running; rerun the same command later", flush=True)
+        return None
+    missing = [qc for qc in exp.circuits if qc.name not in found]
+    print(f"found {len(found)} finished circuit(s) in batches {','.join(map(str, ids))}; "
+          f"submitting {len(missing)} missing", flush=True)
+    job_ids = [str(i) for i in ids]
+    is_hw = target.is_hardware
+    if missing:
+        new = target.run(missing, shots, memory=exp.memory, tags=[exp.name, *exp.tags], on_submit=on_submit,
+                         transpile_options=exp.transpile)
+        found.update({qc.name: r for qc, r in zip(missing, new.results, strict=True)})
+        job_ids += new.job_ids
+    shot_counts = {r.shots for r in found.values()}
+    if len(shot_counts) != 1:
+        print(f"note: circuits ran with different shot counts {sorted(shot_counts)}", flush=True)
+    return Execution(args.target, target.backend.name, is_hw, [found[n] for n in names], job_ids)
+
+
+def _fdnc_from_run(args) -> int:
+    """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
+    path = Path(args.from_run)
+    settings, bits, triple, data = F.load_run(path)
+    note = None
+    if args.use_rounds:
+        rounds = _ints(args.use_rounds)
+        settings, bits = F.select_rounds(settings, bits, rounds)
+        note = f"witness restricted to k in {sorted(set(rounds))}"
+    res = F.analyze(settings, bits, triple, args.window)
+    print(f"\n== re-analysis of {path.name} ({data['backend']}, jobs {','.join(data['job_ids'])})"
+          + (f"; {note}" if note else "") + " ==")
+    for line in res.lines:
+        print(line)
+    if args.write_metrics:
+        data["metrics"] = res.metrics
+        data["analysis"] = {"use_rounds": sorted(set(_ints(args.use_rounds))) if args.use_rounds else None,
+                            "window": args.window, "note": note}
+        _write_json(path, data)
+        print(f"metrics written to {path}")
     return 0
 
 
@@ -223,6 +301,8 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("-s", "--shots", type=int, help="shots per circuit")
     common.add_argument("--seed", type=int, help="simulator seed for reproducible runs")
     common.add_argument("--job-id", help="analyze an already submitted IBM job instead of submitting")
+    common.add_argument("--qi-batches", help="Quantum Inspire: comma-separated batch job ids of an interrupted run; "
+                                             "finished circuits are fetched, missing ones submitted")
     common.add_argument("--draw", action="store_true", help="print the circuits before running")
     common.add_argument("--no-save", action="store_true", help="do not write runs/*.json (only real-QPU runs are saved)")
 
@@ -242,6 +322,9 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--rounds", default="1,2,4", help="numbers of CNOT rounds k (default 1,2,4; k=0 always runs)")
     f.add_argument("--window", type=int, default=4096, help="shots per covariance window, >= 2 (drift guard)")
     f.add_argument("--stim", action="store_true", help="run the stim noise model locally instead of --target")
+    f.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
+    f.add_argument("--use-rounds", help="--from-run: use only these k of the witness, e.g. 1,2")
+    f.add_argument("--write-metrics", action="store_true", help="--from-run: store the metrics in the run file")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

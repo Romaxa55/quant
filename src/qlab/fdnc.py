@@ -568,7 +568,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
              "lam = joint fully depolarizing weight per round (z/x covariance witness, slope over k >= 1)."]
     metrics: dict = {"triple": [a, m, b], "window": window}
-    flags: list[str] = []
+    flags: list[str] = []  # block the verdict on the mediated pair
+    direct_flags: list[str] = []  # block only comparisons that use the direct gate's covariance
 
     # 1. does the gate entangle at all?  F(Phi+) >= (<XX> + <ZZ>)/2 > 1/2 proves entanglement
     bell: dict[str, tuple[float, float]] = {}
@@ -621,14 +622,17 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             "q_both": v.q_both, "q_both_se": v.q_both_se,
             "groups": {str(k): asdict(g) for k, g in sorted(v.groups.items())},
         }
+        scope = direct_flags if name == "direct" else flags
         if v.fit.dof > 0 and v.fit.p < P_FLAG:
-            flags.append(f"{name}: lam does not grow linearly with k (fit p = {v.fit.p:.2g})")
+            scope.append(f"{name}: lam does not grow linearly with k (fit p = {v.fit.p:.2g})")
         if v.homog_p < P_FLAG:
-            flags.append(f"{name}: lam differs between preparations (p = {v.homog_p:.2g}); a joint depolarizing "
+            scope.append(f"{name}: lam differs between preparations (p = {v.homog_p:.2g}); a joint depolarizing "
                          "part would not depend on the input")
         if v.lag_se > 0 and abs(v.lag) > 3 * v.lag_se:
-            flags.append(f"{name}: outcomes correlate across consecutive shots ({v.lag / v.lag_se:+.1f} sigma): "
+            scope.append(f"{name}: outcomes correlate across consecutive shots ({v.lag / v.lag_se:+.1f} sigma): "
                          "bursts or drift faster than the window")
+        if v.fit.dof == 0:
+            lines.append(f"         ({name}: two round counts, so linearity in k is not tested)")
 
     med, dire = variants.get("mediated"), variants.get("direct")
     if med is not None:
@@ -650,6 +654,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         else:
             lines.append(f"No joint depolarizing part beyond independent noise: lam(mediated) < {lam_hi:.4f} "
                          f"per round (95% one-sided).")
+        if direct_flags:
+            lines += ["Direct gate (reference only) flagged: " + f for f in direct_flags]
         if dire is not None and not flags:
             t_tot = dire.p_detect
             metrics["c_vs_gate_error_upper95"] = lam_hi / t_tot if t_tot > 0 else None
@@ -658,14 +664,48 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
                          "Direct gate shows no detectable error: c relative to it is undefined.")
             d_lo = dire.lam - Z95_ONE * dire.lam_se
             metrics["direct_lam_lower95"] = d_lo
-            if d_lo > 0:
+            if direct_flags:
+                lines.append("Kalai, §2.2 (t = joint weight of the direct gate): withheld, the direct gate is flagged.")
+            elif d_lo > 0:
                 metrics["c_vs_direct_joint_upper95"] = lam_hi / d_lo
                 lines.append(f"Kalai, §2.2 (t = joint weight of the direct gate): lam(direct) = {dire.lam:.4f}, "
                              f"so lam(mediated)/lam(direct) < {lam_hi / d_lo:.2f} (95%).")
             else:
                 lines.append(f"Kalai, §2.2: the direct gate's own joint weight is not resolved "
                              f"(lam = {dire.lam:+.4f} +- {Z95 * dire.lam_se:.4f}), so the §2.2 ratio is undefined here.")
+    metrics["flags"], metrics["direct_flags"] = flags, direct_flags
     return Result(lines, metrics)
+
+
+def setting_from_name(name: str) -> Setting:
+    """Inverse of Setting.name, for re-analysing saved runs."""
+    parts = name.split("-")
+    if parts[:2] == ["fdnc", "bell"] and len(parts) == 4:
+        return Setting(f"bell-{parts[2]}", 1, basis=parts[3])
+    import re
+
+    m = re.fullmatch(r"fdnc-(spam|mediated|direct)-k(\d+)-([01])([+-])", name)
+    if not m:
+        raise ValueError(f"not an fdnc circuit name: {name!r}")
+    return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"))
+
+
+def load_run(path) -> tuple[list[Setting], list[np.ndarray], tuple[int, int, int], dict]:
+    import json
+    from pathlib import Path
+
+    d = json.loads(Path(path).read_text())
+    if "shots" not in d or "meta" not in d:
+        raise ValueError(f"{path}: no per-shot data / meta (not an fdnc run)")
+    settings = [setting_from_name(n) for n in d["meta"]["settings"]]
+    return settings, [unpack(x) for x in d["shots"]], tuple(d["meta"]["triple"]), d
+
+
+def select_rounds(settings: Sequence[Setting], bits: Sequence[np.ndarray], rounds: Iterable[int]):
+    """Keep the witness settings with the given k (plus spam and bell); for runs where long k decayed."""
+    keep = set(rounds)
+    pairs = [(s, b) for s, b in zip(settings, bits) if s.variant not in VARIANTS or s.rounds in keep]
+    return [s for s, _ in pairs], [b for _, b in pairs]
 
 
 def analyze_strings(settings: Sequence[Setting], strings: Sequence[Sequence[str]], triple: Sequence[int],
