@@ -52,7 +52,8 @@ def _build(args) -> X.Experiment:
         case "qrng":
             return X.qrng(args.bytes, args.qubits)
         case "fdnc":
-            return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args))
+            return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
+                          args.phase_robust_bell)
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 
@@ -244,6 +245,10 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     return Execution(args.target, target.backend.name, is_hw, [found[n] for n in names], job_ids)
 
 
+def _preps(args) -> tuple[tuple[int, int], ...]:
+    return F.parse_preps(args.preps) if getattr(args, "preps", None) else F.SIGNS
+
+
 def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
@@ -258,12 +263,21 @@ def _fdnc_from_run(args) -> int:
                 raise ValueError(f"--use-rounds {rounds}: this run has k in {have}")
             settings, bits = F.select_rounds(settings, bits, rounds)
             note = f"witness restricted to k in {rounds}"
+        preps = None
+        if args.preps:
+            preps = F.parse_preps(args.preps)
+            have = sorted({(s.sa, s.sb) for s in settings if s.variant == "spam"})
+            if not set(preps) <= set(have):
+                raise ValueError(f"--preps {args.preps}: this run has {', '.join(F._prep_key(*p) for p in have)}")
+            if set(preps) != set(have):
+                chosen = "preparations restricted to " + ", ".join(F._prep_key(*p) for p in preps)
+                note = f"{note}; {chosen}" if note else chosen
         if data.get("note"):
             print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
             if args.write_metrics:
                 raise ValueError("not writing metrics into a run file that carries a note; remove the note first "
                                  "if the run is valid for this analysis")
-        res = F.analyze(settings, bits, triple, window)
+        res = F.analyze(settings, bits, triple, window, preps=preps)
     except (OSError, KeyError, ValueError) as exc:
         print(f"error: {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
@@ -274,6 +288,8 @@ def _fdnc_from_run(args) -> int:
     if args.write_metrics:
         data["metrics"] = res.metrics
         data["analysis"] = {"use_rounds": rounds if args.use_rounds else None, "window": window, "note": note}
+        if preps is not None:
+            data["analysis"]["preps"] = [F._prep_key(*p) for p in preps]
         _write_json(path, data)
         print(f"metrics written to {path}")
     return 0
@@ -283,7 +299,7 @@ def _fdnc_stim(args, exp: X.Experiment, shots: int) -> int:
     """Same circuits on a local stim model: independent faults plus an optional joint (Kalai) term."""
     noise = F.Noise(p2=args.p2, p1=args.p1, readout=args.readout, prep=args.prep, idle=args.idle,
                     joint=args.joint)
-    settings = F.plan(_ints(args.rounds))
+    settings = F.plan(_ints(args.rounds), preps=_preps(args), phase_bell=args.phase_robust_bell)
     triple = exp.meta["triple"]
     bits = F.simulate(settings, triple, noise, shots, seed=args.seed or 0)
     res = F.analyze(settings, bits, triple, _window(args))
@@ -374,6 +390,11 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f.add_argument("--use-rounds", help="--from-run: use only these k of the witness, e.g. 1,2")
     f.add_argument("--write-metrics", action="store_true", help="--from-run: store the metrics in the run file")
+    f.add_argument("--preps", help="witness preparations, e.g. 0+,0- (A=|0> only); default all four. With "
+                                   "--from-run: analyse only these (a choice made at re-analysis is noted)")
+    f.add_argument("--phase-robust-bell", action="store_true",
+                   help="entanglement check in ZZ, XX, YY, XY, YX with a barrier before M's measurement: "
+                        "fidelity with the closest (|00>+e^(i theta)|11>)/sqrt2, robust to a fixed phase")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

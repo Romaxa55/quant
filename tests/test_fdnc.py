@@ -1,4 +1,5 @@
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -432,3 +433,118 @@ def test_resume_records_sources_and_explains_a_full_rejection():
     got = match_qi_jobs([_rec(a, content="old"), _rec(b, content="old")], exp.circuits, expected)
     assert got.found == {} and got.rejected_files == 2
     assert any("Qiskit or the backend's Target changed" in n for n in got.notes)
+
+
+A0 = ((0, 0), (0, 1))
+
+
+def test_plan_with_preparations_and_phase_robust_bell():
+    sets = F.plan((1, 2, 4), preps=A0, phase_bell=True)
+    kinds = [s.variant for s in sets]
+    assert kinds.count("spam") == 2 and kinds.count("mediated") == 6 and kinds.count("direct") == 6
+    assert sorted(s.basis for s in sets if s.variant == "bellp-mediated") == sorted(F.BELL_PHASE_BASES)
+    assert len({s.name for s in sets}) == len(sets) == 24
+    assert all(F.setting_from_name(s.name) == s for s in sets)
+    assert {(s.sa, s.sb) for s in sets if s.variant in ("spam", *F.VARIANTS)} == set(A0)
+    assert F.plan((1, 2, 4)) == F.plan((1, 2, 4), preps=F.SIGNS, phase_bell=False)  # defaults unchanged
+    with pytest.raises(ValueError):
+        F.plan((1, 2), preps=[(0, 0)])
+    assert F.parse_preps("0+, 0-") == A0
+    for bad in ("0+", "0+,2-", "0x,1+", "0+,0+"):
+        with pytest.raises(ValueError):
+            F.parse_preps(bad)
+
+
+def test_phase_robust_bell_circuit_runs_the_target_gate_before_the_mediator_is_measured():
+    a, m, b = TRIPLE
+    ops = F.build_ops(F.Setting("bellp-mediated", 1, basis="YX"), TRIPLE)
+    i = ops.index(("cx", m, b))
+    assert ops[i + 1] == ("barrier", a, m, b) and ops[i + 2] == ("mid", m, 0)
+    assert ops[-2:] == [("my", a, 1), ("mx", b, 2)]
+    legacy = F.build_ops(F.Setting("bell-mediated", 1, basis="ZZ"), TRIPLE)
+    assert legacy[legacy.index(("cx", m, b)) + 1] == ("mid", m, 0)  # earlier runs keep their exact circuits
+
+
+def test_fidelity_with_the_closest_phase():
+    th = math.radians(98)
+    e = {"ZZ": (0.8, 0.003), "XX": (0.8 * math.cos(th), 0.003), "YY": (-0.8 * math.cos(th), 0.003),
+         "XY": (0.8 * math.sin(th), 0.003), "YX": (0.8 * math.sin(th), 0.003)}
+    f, se, theta = F.bell_fidelity_any_phase(e)
+    assert f == pytest.approx(0.85, abs=1e-4) and theta == pytest.approx(98, abs=0.01) and se < 0.003
+    assert (e["XX"][0] + e["ZZ"][0]) / 2 < 0.5  # the Phi+ bound alone misses this entangled pair
+    mixed = {"ZZ": (1.0, 0.003), **{bs: (0.0, 0.003) for bs in ("XX", "YY", "XY", "YX")}}
+    f, se, _ = F.bell_fidelity_any_phase(mixed)  # classical correlation never exceeds 1/2
+    assert f == pytest.approx(0.5) and f - F.Z95 * se <= 0.5
+
+
+def test_phase_robust_bell_and_preparations_on_ideal_simulator():
+    exp = X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True)
+    ex = make_target("ideal", seed=3).run(exp.circuits, 1_500, memory=True, transpile_options=exp.transpile)
+    report = exp.analyze(ex)
+    for name in ("mediated", "direct"):
+        bell = report.metrics[f"bellp-{name}"]
+        # <XY> and <YX> of the mediated pair need the Z_A^m correction too, or the fidelity falls to ~1/2
+        assert bell["fidelity_lower"] == pytest.approx(1, abs=1e-3) and bell["entangled"]
+        assert bell["phase_deg"] == pytest.approx(0, abs=3)
+        for g in report.metrics[name]["groups"].values():
+            assert g["z"] == 1 and g["x"] == 1
+    assert report.metrics["preparations"] == ["0+", "0-"]
+    assert set(report.metrics["mediated"]["per_preparation"]) == {"0+", "0-"}
+    assert exp.meta["preps"] == ["0+", "0-"] and "bell" in exp.meta
+
+
+def test_phase_robust_plan_on_the_noise_model():
+    sets = F.plan((1, 2, 4), preps=A0, phase_bell=True)
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11), TRIPLE)
+    assert res.metrics["bellp-mediated"]["entangled"] and res.metrics["bellp-direct"]["entangled"]
+    assert any(line.startswith("Preparations: 0+, 0- only") for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)
+    noise = F.Noise(**{**TUNA_LIKE.__dict__, "joint": 0.03})
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, noise, 60_000, seed=5), TRIPLE)
+    med = res.metrics["mediated"]
+    assert med["lam"] == pytest.approx(0.03, abs=4 * med["lam_se"])
+    assert any(line.startswith("EXCESS") for line in res.lines)
+
+
+def test_analysis_restricted_to_preparations_and_inconsistent_runs():
+    sets = F.plan((1, 2))
+    bits = list(F.simulate(sets, TRIPLE, TUNA_LIKE, 20_000, seed=2))
+    res = F.analyze(sets, bits, TRIPLE, preps=A0)
+    assert res.metrics["preparations"] == ["0+", "0-"]
+    assert set(res.metrics["mediated"]["per_preparation"]) == {"0+", "0-"}
+    full = F.analyze(sets, bits, TRIPLE)
+    assert "preparations" not in full.metrics and len(full.metrics["mediated"]["per_preparation"]) == 4
+    i = next(i for i, s in enumerate(sets) if s.variant == "mediated" and s.rounds == 2 and s.sa == 1)
+    with pytest.raises(ValueError, match="differ from the no-gate"):
+        F.analyze(sets[:i] + sets[i + 1:], bits[:i] + bits[i + 1:], TRIPLE)
+
+
+def test_from_run_with_preparations_notes_a_choice_made_at_reanalysis(tmp_path, monkeypatch, capsys):
+    import json
+    from collections import Counter
+
+    from qlab import cli
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+
+    def saved(exp, seed):
+        sets = [F.setting_from_name(n) for n in exp.meta["settings"]]
+        strings = [_memory_strings(b) for b in F.simulate(sets, TRIPLE, TUNA_LIKE, 8_000, seed=seed)]
+        ex = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult(dict(Counter(st)), st) for st in strings], ["1"])
+        return cli._save(exp, ex, None)
+
+    path = saved(X.fdnc(TRIPLE, [1, 2]), 6)
+    assert cli.main(["fdnc", "--from-run", str(path), "--preps", "0+,0-", "--write-metrics"]) == 0
+    out = capsys.readouterr().out
+    assert "preparations restricted to 0+, 0-" in out and "Preparations: 0+, 0- only" in out
+    data = json.loads(path.read_text())
+    assert data["analysis"]["preps"] == ["0+", "0-"] and data["metrics"]["preparations"] == ["0+", "0-"]
+    assert "restricted" in data["analysis"]["note"]
+    assert cli.main(["fdnc", "--from-run", str(path), "--preps", "0+,2-"]) == 2
+
+    own = saved(X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True), 7)
+    assert cli.main(["fdnc", "--from-run", str(own)]) == 0
+    out = capsys.readouterr().out
+    assert "restricted" not in out and "Preparations: 0+, 0- only" in out and "bellp" not in out
+    assert cli.main(["fdnc", "--from-run", str(own), "--preps", "1+,1-"]) == 2
