@@ -43,7 +43,7 @@ def test_independent_noise_gives_no_signal():
     med, direct = res.metrics["mediated"], res.metrics["direct"]
     assert abs(med["lam"]) < 4 * med["lam_se"]
     assert res.metrics["lam_sigma"] < 3
-    assert any(line.startswith("No joint depolarizing part") for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)
     # a directly gated pair carries the ordinary two-qubit depolarizing part: 0.06 * 16/15
     assert direct["lam"] == pytest.approx(0.064, abs=4 * direct["lam_se"] + 0.003)
     assert res.metrics["bell-mediated"]["entangled"] and res.metrics["bell-direct"]["entangled"]
@@ -94,7 +94,7 @@ def test_preparation_dependent_correlation_is_flagged():
 
 
 def test_flag_on_the_direct_gate_withholds_only_the_ratio_that_uses_it():
-    """Hardware run 977810-977831: the direct gate's lam depended on the input (p = 5e-5), the mediated pair's did not."""
+    """Hardware run 977810-977831: the direct gate's lam depended on the input (p = 5e-5), the mediated one's not."""
     sets = F.plan((1, 2))
     bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=9)
     rng = np.random.default_rng(0)
@@ -107,9 +107,92 @@ def test_flag_on_the_direct_gate_withholds_only_the_ratio_that_uses_it():
     assert res.metrics["flags"] == []
     assert any("direct: lam differs between preparations" in f for f in res.metrics["direct_flags"])
     assert not any(line.startswith("NO VERDICT") for line in res.lines)
-    assert any(line.startswith("No joint depolarizing part") for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)
     assert any("§2.2" in line and "withheld" in line for line in res.lines)
     assert "c_vs_direct_joint_upper95" not in res.metrics
+    # the gate-error comparison uses the direct gate's fidelity decay, not its covariance, so it stays
+    assert res.metrics["c_vs_gate_error_upper95"] > 0
+
+
+def _inject_prep_dependent_flips(sets, bits, variant, rate=0.02):
+    rng = np.random.default_rng(0)
+    for i, s in enumerate(sets):
+        if s.variant == variant and s.sa == 1:
+            hit = rng.random(len(bits[i])) < rate * s.rounds
+            bits[i][hit, s.n_mid] ^= True
+            bits[i][hit, s.n_mid + 1] ^= True
+
+
+def test_flags_on_both_gates_give_no_verdict():
+    sets = F.plan((1, 2))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=9)
+    _inject_prep_dependent_flips(sets, bits, "direct")
+    _inject_prep_dependent_flips(sets, bits, "mediated")
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["flags"] and res.metrics["direct_flags"]
+    assert any(line.startswith("NO VERDICT") for line in res.lines)
+    assert not any(line.startswith("Not detected") for line in res.lines)
+    assert "c_vs_gate_error_upper95" not in res.metrics
+
+
+def test_run_without_entanglement_check_gets_no_verdict():
+    sets = F.plan((1, 2), bell=False)
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 20_000, seed=2), TRIPLE)
+    assert any("no bell-mediated circuits" in f for f in res.metrics["flags"])
+    assert any("no bell-direct circuits" in f for f in res.metrics["reference_flags"])
+    assert any(line.startswith("NO VERDICT") for line in res.lines)
+    assert "c_vs_gate_error_upper95" not in res.metrics
+
+
+def test_direct_gate_that_does_not_entangle_is_not_a_reference():
+    sets = F.plan((1, 2))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 40_000, seed=6)
+    rng = np.random.default_rng(1)
+    for i, s in enumerate(sets):
+        if s.variant == "bell-direct":
+            bits[i][:, s.n_mid + 1] = rng.random(len(bits[i])) < 0.5
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["bell-direct"]["entangled"] is False
+    assert res.metrics["flags"] == [] and res.metrics["reference_flags"]
+    assert any(line.startswith("Not detected") for line in res.lines)
+    assert "c_vs_gate_error_upper95" not in res.metrics and "c_vs_direct_joint_upper95" not in res.metrics
+
+
+def test_decayed_cell_leaves_only_the_homogeneity_test():
+    """Hardware run 977810-977831: at k=4 only preparation 1- had lost its signal (<zx> = 0.031)."""
+    sets = F.plan((1, 2, 4))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 40_000, seed=12)
+    rng = np.random.default_rng(2)
+    for i, s in enumerate(sets):
+        if s.variant == "mediated" and s.rounds == 4 and (s.sa, s.sb) == (1, 1):
+            bits[i][:, s.n_mid:s.n_mid + 2] = rng.random((len(bits[i]), 2)) < 0.5
+    res = F.analyze(sets, bits, TRIPLE)
+    med = res.metrics["mediated"]
+    assert [d.split(" (")[0] for d in med["homogeneity_dropped"]] == ["1- k=4"]
+    assert set(med["per_preparation"]) == {"0+", "0-", "1+", "1-"}
+    assert med["fit"]["dof"] == 1 and "4" in med["groups"]
+    assert any("leaves out 1- k=4" in line for line in res.lines)
+
+
+def test_anticorrelated_flips_are_flagged():
+    sets = F.plan((1, 2))
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 40_000, seed=4)
+    rng = np.random.default_rng(3)
+    for i, s in enumerate(sets):
+        if s.variant == "mediated":
+            u = rng.random(len(bits[i]))
+            p = 0.05 * s.rounds  # Z_A or X_B flips, never both
+            bits[i][u < p, s.n_mid] ^= True
+            bits[i][(u >= p) & (u < 2 * p), s.n_mid + 1] ^= True
+    res = F.analyze(sets, bits, TRIPLE)
+    assert any("below zero" in f for f in res.metrics["flags"])
+
+
+def test_upper_bounds_are_rounded_up_and_never_negative():
+    assert F._up(0.0037440, 4) == "0.0038" and F._up(0.2239, 2) == "0.23" and F._up(0.25, 2) == "0.25"
+    sets = F.plan((1, 2))
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, F.Noise(p2=0.0, readout=0.02), 20_000, seed=8), TRIPLE)
+    assert res.metrics["w_markov_upper95"] >= 0
 
 
 def test_circuits_keep_every_cz_on_pinned_tuna9_qubits():
@@ -231,3 +314,94 @@ def test_saved_run_is_reanalysed_and_written_as_strict_json(tmp_path, monkeypatc
     assert data["metrics"]["mediated"]["fit"]["dof"] == 0 and data["metrics"]["mediated"]["fit_p"] is None
     assert data["metrics"]["flags"] == [] and data["metrics"]["lam_sigma"] < 3
     assert cli._finite({"a": [float("nan"), 1.0, float("inf")]}) == {"a": [None, 1.0, None]}
+
+
+def _rec(name, status="completed", content="ok", batch=1, job=1, raw=("1", "0")):
+    from qlab.backends import QIJobRecord
+
+    return QIJobRecord(batch, job, name, status, content, {"1": 1, "0": 1} if raw else None, list(raw) if raw else None)
+
+
+def test_resume_uses_only_jobs_that_ran_this_exact_file():
+    from qlab.backends import TargetError, match_qi_jobs
+
+    exp = X.fdnc(TRIPLE, [1, 2])
+    a, b, c, d = (qc.name for qc in exp.circuits[:4])
+    expected = {qc.name: "ok" for qc in exp.circuits}
+    got = match_qi_jobs([_rec(a), _rec(b, content="other qubits"), _rec(c, status="failed"),
+                         _rec(d, status="running"), _rec("bell", job=9)], exp.circuits, expected)
+    assert set(got.found) == {a} and got.pending == [d]
+    assert len(got.found[a].bitstrings[0]) == exp.circuits[0].num_clbits  # zero-padded to the register
+    assert any("different file" in n for n in got.notes) and any("not part of this experiment" in n for n in got.notes)
+    with pytest.raises(TargetError, match="again in batch 2"):
+        match_qi_jobs([_rec(a), _rec(a, batch=2)], exp.circuits, expected)
+
+
+def test_only_transient_errors_are_retried(monkeypatch):
+    from qlab import backends as B
+
+    class Status(Exception):
+        def __init__(self, status):
+            self.status = status
+
+    assert B._transient(OSError()) and B._transient(TimeoutError()) and B._transient(Status(503))
+    assert B._transient(Status(429)) and not B._transient(Status(401)) and not B._transient(ValueError())
+
+    class Job:
+        def __init__(self, errors):
+            self.errors = list(errors)
+
+        def result(self, timeout=None):
+            if self.errors:
+                raise self.errors.pop(0)
+            return "done"
+
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    t = B.BackendTarget("qi:Tuna-9", type("Backend", (), {"name": "Tuna-9"})(), is_hardware=True, result_timeout=60)
+    assert t._wait(Job([OSError("reset"), Status(502)]), "7", ["7"]) == "done"
+    with pytest.raises(B.TargetError, match="resume with --qi-batches"):
+        t._wait(Job([Status(401)]), "7", ["7"])
+    with pytest.raises(B.TargetError):
+        t._wait(Job([OSError()] * B.RESULT_RETRIES), "7", ["7"])
+
+
+def test_run_without_per_shot_data_is_still_saved(tmp_path, monkeypatch):
+    import json
+
+    from qlab import cli
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+    exp = X.fdnc(TRIPLE, [1, 2])
+    results = [RunResult({"0" * qc.num_clbits: 2}, ["0" * qc.num_clbits] * 2) for qc in exp.circuits]
+    results[3] = RunResult({"000": 2}, None)
+    results[5] = RunResult({"0": 2}, ["0", "0"])
+    path = cli._save(exp, Execution("qi:Tuna-9", "Tuna-9", True, results, ["1"]), None)
+    shots = json.loads(path.read_text())["shots"]
+    assert "error" in shots[3] and shots[5]["raw"] == ["0", "0"] and "error" not in shots[0]
+    with pytest.raises(ValueError, match=exp.circuits[3].name):
+        F.load_run(path)
+
+
+def test_from_run_reports_bad_input_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
+    import json
+    from collections import Counter
+
+    from qlab import cli
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+    exp = X.fdnc(TRIPLE, [1, 2])
+    sets = [F.setting_from_name(n) for n in exp.meta["settings"]]
+    strings = [_memory_strings(b) for b in F.simulate(sets, TRIPLE, TUNA_LIKE, 5_000, seed=1)]
+    ex = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult(dict(Counter(st)), st) for st in strings], ["1"])
+    path = cli._save(exp, ex, None)
+    assert cli.main(["fdnc", "--from-run", str(path), "--use-rounds", "1,3"]) == 2
+    assert "this run has k in [1, 2]" in capsys.readouterr().err
+    assert cli.main(["fdnc", "--from-run", str(tmp_path / "missing.json")]) == 2
+    data = json.loads(path.read_text())
+    data["note"] = "invalid for k >= 2"
+    path.write_text(json.dumps(data))
+    assert cli.main(["fdnc", "--from-run", str(path), "--write-metrics"]) == 2
+    assert "carries a note" in capsys.readouterr().err
+    assert json.loads(path.read_text())["metrics"] is None

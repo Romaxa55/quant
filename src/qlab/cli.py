@@ -15,15 +15,20 @@ from qlab import experiments as X
 from qlab import fdnc as F
 from qlab.backends import (
     Execution,
+    RunResult,
     TargetError,
     fake_backends,
     fetch_ibm_job,
     fetch_qi_batches,
     ibm_service,
     make_target,
+    qi_circuit_files,
     qi_provider,
 )
 
+
+
+DEFAULT_WINDOW = 4096
 
 
 def runs_dir() -> Path:
@@ -47,8 +52,12 @@ def _build(args) -> X.Experiment:
         case "qrng":
             return X.qrng(args.bytes, args.qubits)
         case "fdnc":
-            return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), args.window)
+            return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args))
     raise SystemExit(f"unknown experiment {args.experiment}")
+
+
+def _window(args, default: int = DEFAULT_WINDOW) -> int:
+    return args.window if args.window is not None else default
 
 
 def _ints(text: str, n: int | None = None) -> list[int]:
@@ -96,10 +105,20 @@ def _save(exp: X.Experiment, ex: Execution, report: X.Report | None, path: Path 
         "counts": [r.counts for r in ex.results],
         "metrics": report.metrics if report else None,
         **({"meta": exp.meta} if exp.meta else {}),
-        **({"shots": [F.pack(F.bits_from_strings(r.bitstrings or [], qc.num_clbits))
-                      for r, qc in zip(ex.results, exp.circuits, strict=True)]} if exp.save_shots else {}),
+        **({"shots": [_shots_record(r, qc) for r, qc in zip(ex.results, exp.circuits, strict=True)]}
+           if exp.save_shots else {}),
     })
     return path
+
+
+def _shots_record(r: RunResult, qc) -> dict:
+    """Packed shots; if they cannot be packed, the raw strings are kept with the reason."""
+    if not r.bitstrings:
+        return {"error": "the backend returned no per-shot data"}
+    try:
+        return F.pack(F.bits_from_strings(r.bitstrings, qc.num_clbits))
+    except ValueError as exc:
+        return {"error": str(exc), "raw": list(r.bitstrings)}
 
 
 def cmd_experiment(args) -> int:
@@ -138,7 +157,8 @@ def cmd_experiment(args) -> int:
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
             if "triple" in exp.meta and args.target.startswith("qi:") and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
-                                  "classical bits (mid-circuit results are lost); run fdnc on a QI QPU, ideal, or --stim")
+                                  "classical bits (mid-circuit results are lost); "
+                                  "run fdnc on a QI QPU, ideal, or --stim")
             if "triple" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 F.check_triple(exp.meta["triple"], cmap.get_edges() if cmap is not None else None)
@@ -162,7 +182,14 @@ def cmd_experiment(args) -> int:
             print(f"\nstopped waiting; job(s) {', '.join(submitted)} keep running on the provider side")
         return 130
 
-    path = _save(exp, ex, None) if ex.is_hardware and not args.no_save else None
+    path = None
+    if ex.is_hardware and not args.no_save:
+        try:
+            path = _save(exp, ex, None)
+        except Exception as exc:
+            print(f"error: could not save the run ({type(exc).__name__}: {exc}); jobs {','.join(ex.job_ids)} "
+                  "keep their results on the provider side", file=sys.stderr)
+            return 1
     try:
         report = exp.analyze(ex)
     except Exception as exc:
@@ -184,15 +211,16 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     if not args.target.startswith("qi:"):
         raise TargetError("--qi-batches works only with a Quantum Inspire target")
     ids = _ints(args.qi_batches)
-    found, notes = fetch_qi_batches(ids, exp.circuits)
-    for note in notes:
-        print(f"  {note}", flush=True)
     names = [qc.name for qc in exp.circuits]
     if len(set(names)) != len(names):
         raise TargetError("circuit names are not unique; cannot match earlier results")
-    pending = [n for n in notes if n.endswith(("planned", "running"))]
-    if pending:
-        print(f"{len(pending)} circuit(s) still queued or running; rerun the same command later", flush=True)
+    got = fetch_qi_batches(ids, exp.circuits, expected=qi_circuit_files(exp.circuits, target.backend, exp.transpile),
+                           backend_type_id=getattr(target.backend, "id", None))
+    found = got.found
+    for note in got.notes:
+        print(f"  {note}", flush=True)
+    if got.pending:
+        print(f"{len(got.pending)} circuit(s) still queued or running; rerun the same command later", flush=True)
         return None
     missing = [qc for qc in exp.circuits if qc.name not in found]
     print(f"found {len(found)} finished circuit(s) in batches {','.join(map(str, ids))}; "
@@ -213,21 +241,33 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
 def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
-    settings, bits, triple, data = F.load_run(path)
-    note = None
-    if args.use_rounds:
-        rounds = _ints(args.use_rounds)
-        settings, bits = F.select_rounds(settings, bits, rounds)
-        note = f"witness restricted to k in {sorted(set(rounds))}"
-    res = F.analyze(settings, bits, triple, args.window)
+    try:
+        settings, bits, triple, data = F.load_run(path)
+        window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
+        note = None
+        if args.use_rounds:
+            rounds = sorted(set(_ints(args.use_rounds)))
+            have = sorted({s.rounds for s in settings if s.variant in F.VARIANTS})
+            if not set(rounds) <= set(have):
+                raise ValueError(f"--use-rounds {rounds}: this run has k in {have}")
+            settings, bits = F.select_rounds(settings, bits, rounds)
+            note = f"witness restricted to k in {rounds}"
+        if data.get("note"):
+            print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
+            if args.write_metrics:
+                raise ValueError("not writing metrics into a run file that carries a note; remove the note first "
+                                 "if the run is valid for this analysis")
+        res = F.analyze(settings, bits, triple, window)
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"error: {path}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
     print(f"\n== re-analysis of {path.name} ({data['backend']}, jobs {','.join(data['job_ids'])})"
           + (f"; {note}" if note else "") + " ==")
     for line in res.lines:
         print(line)
     if args.write_metrics:
         data["metrics"] = res.metrics
-        data["analysis"] = {"use_rounds": sorted(set(_ints(args.use_rounds))) if args.use_rounds else None,
-                            "window": args.window, "note": note}
+        data["analysis"] = {"use_rounds": rounds if args.use_rounds else None, "window": window, "note": note}
         _write_json(path, data)
         print(f"metrics written to {path}")
     return 0
@@ -240,7 +280,7 @@ def _fdnc_stim(args, exp: X.Experiment, shots: int) -> int:
     settings = F.plan(_ints(args.rounds))
     triple = exp.meta["triple"]
     bits = F.simulate(settings, triple, noise, shots, seed=args.seed or 0)
-    res = F.analyze(settings, bits, triple, args.window)
+    res = F.analyze(settings, bits, triple, _window(args))
     print(f"\n== stim model: {noise} ==  [{len(settings)} circuits x {shots} shots, simulator]")
     for line in res.lines:
         print(line)
@@ -304,7 +344,8 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--qi-batches", help="Quantum Inspire: comma-separated batch job ids of an interrupted run; "
                                              "finished circuits are fetched, missing ones submitted")
     common.add_argument("--draw", action="store_true", help="print the circuits before running")
-    common.add_argument("--no-save", action="store_true", help="do not write runs/*.json (only real-QPU runs are saved)")
+    common.add_argument("--no-save", action="store_true",
+                        help="do not write runs/*.json (only real-QPU runs are saved)")
 
     sub.add_parser("bell", parents=[common], help="entangle two qubits")
     g = sub.add_parser("ghz", parents=[common], help="entangle n qubits")
@@ -320,7 +361,9 @@ def parser() -> argparse.ArgumentParser:
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
     f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")
     f.add_argument("--rounds", default="1,2,4", help="numbers of CNOT rounds k (default 1,2,4; k=0 always runs)")
-    f.add_argument("--window", type=int, default=4096, help="shots per covariance window, >= 2 (drift guard)")
+    f.add_argument("--window", type=int, default=None,
+                   help=f"shots per covariance window, >= 2 (drift guard); default {DEFAULT_WINDOW}, "
+                        "or the run's own with --from-run")
     f.add_argument("--stim", action="store_true", help="run the stim noise model locally instead of --target")
     f.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f.add_argument("--use-rounds", help="--from-run: use only these k of the witness, e.g. 1,2")

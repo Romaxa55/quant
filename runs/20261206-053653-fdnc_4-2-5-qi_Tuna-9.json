@@ -595,6 +595,7 @@
       },
       "homogeneity_chi2": 22.565369606253775,
       "homogeneity_p": 4.974597735584782e-05,
+      "homogeneity_dropped": [],
       "lag_cov": -0.0002023708877176452,
       "lag_cov_se": 0.0001795157568051208,
       "fidelities": {
@@ -603,6 +604,7 @@
         "zx": 0.9666015016781426
       },
       "p_detect": 0.01671912123479058,
+      "p_detect_se": 0.0009292364228803401,
       "q_both": 1.987207386200396e-05,
       "q_both_se": 0.0009292364228803401,
       "groups": {
@@ -677,6 +679,7 @@
       },
       "homogeneity_chi2": 1.5761834440237872,
       "homogeneity_p": 0.6648020391645522,
+      "homogeneity_dropped": [],
       "lag_cov": -0.00040515181448459367,
       "lag_cov_se": 0.0003948205336761313,
       "fidelities": {
@@ -685,6 +688,7 @@
         "zx": 0.7879691901499953
       },
       "p_detect": 0.10868213084939826,
+      "p_detect_se": 0.0015475731648483414,
       "q_both": 0.002666725924395902,
       "q_both_se": 0.0015475731648483414,
       "groups": {
@@ -732,9 +736,10 @@
     "lam_sigma": 1.048860338471243,
     "lam_upper95": 0.003744043250213538,
     "w_markov_upper95": 0.02084903133955742,
-    "c_vs_gate_error_upper95": 0.2239378013733528,
-    "direct_lam_lower95": -0.0016529374306104901,
+    "c_vs_gate_error_upper95": 0.280712994665696,
+    "direct_lam_lower975": -0.0018725635384881187,
     "flags": [],
+    "reference_flags": [],
     "direct_flags": [
       "direct: lam differs between preparations (p = 5e-05); a joint depolarizing part would not depend on the input"
     ]
