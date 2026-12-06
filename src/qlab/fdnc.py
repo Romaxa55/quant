@@ -92,7 +92,7 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
     phase_bell: entanglement check in five bases (bellp-*) instead of ZZ and XX (bell-*).
     """
     rounds, variants = sorted(set(rounds)), list(dict.fromkeys(variants))
-    preps = tuple(dict.fromkeys((int(sa), int(sb)) for sa, sb in preps))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))  # order must not change the shuffle
     if len(preps) < 2 or any(p not in SIGNS for p in preps):
         raise ValueError(f"need at least two distinct preparations among 0+,0-,1+,1-, got {preps}")
     if len(rounds) < 2 or min(rounds) < 1:
@@ -597,6 +597,9 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         raise ValueError(f"{len(settings)} settings but {len(bits)} results")
     if preps is not None:
         keep = {(int(sa), int(sb)) for sa, sb in preps}
+        avail = {(s.sa, s.sb) for s in settings if s.variant == "spam"}
+        if not keep <= avail:
+            raise ValueError(f"preparations {sorted(keep - avail)} are not in this run (it has {sorted(avail)})")
         pairs = [(s, arr) for s, arr in zip(settings, bits, strict=True)
                  if not (s.variant == "spam" or s.variant in VARIANTS) or (s.sa, s.sb) in keep]
         settings, bits = [s for s, _ in pairs], [arr for _, arr in pairs]
@@ -768,23 +771,27 @@ def parse_preps(text: str) -> tuple[tuple[int, int], ...]:
         out.append((int(key[0]), int(key[1] == "-")))
     if len(set(out)) < 2:
         raise ValueError("need at least two distinct preparations")
-    return tuple(dict.fromkeys(out))
+    return tuple(sorted(set(out)))
+
+
+RAYLEIGH_975 = math.sqrt(-2 * math.log(0.025))  # isotropic 2-D Gaussian: P(|noise| > t sigma) = 2.5%
 
 
 def bell_fidelity_any_phase(e: dict[str, tuple[float, float]]) -> tuple[float, float, float]:
-    """Fidelity with the closest (|00> + e^{i theta}|11>)/sqrt2, its standard error and theta in degrees.
+    """Fidelity with the closest (|00> + e^{i theta}|11>)/sqrt2: estimate, 95% lower bound, theta in degrees.
 
-    F(theta) = (1 + <ZZ>)/4 + ((<XX> - <YY>) cos theta + (<XY> + <YX>) sin theta)/4, maximised over theta.
-    Every such state is maximally entangled, so F > 1/2 proves entanglement whatever the phase. The coherence
-    length is debiased by the variance of its two components, so choosing theta from the data does not inflate F.
+    F(theta) = (1 + <ZZ>)/4 + ((<XX> - <YY>) cos theta + (<XY> + <YX>) sin theta)/4; its maximum over theta is
+    (1 + <ZZ>)/4 + r/4 with r = |(<XX> - <YY>, <XY> + <YX>)|. Every such state is maximally entangled, so F > 1/2
+    proves entanglement whatever the phase. theta comes from the same data, so the bound avoids the delta method:
+    r >= r_hat - 2.72 sigma (sigma = the larger component error; a 2-D Gaussian tail, valid also for r near 0)
+    and <ZZ> >= <ZZ>_hat - 1.96 se, each 97.5%, jointly >= 95%.
     """
     zz, zz_se = e["ZZ"]
     u, u_var = e["XX"][0] - e["YY"][0], e["XX"][1] ** 2 + e["YY"][1] ** 2
     v, v_var = e["XY"][0] + e["YX"][0], e["XY"][1] ** 2 + e["YX"][1] ** 2
-    r2 = u * u + v * v
-    r = math.sqrt(max(r2 - u_var - v_var, 0.0))
-    r_var = (u * u * u_var + v * v * v_var) / r2 if r2 > 0 else u_var + v_var
-    return (1 + zz) / 4 + r / 4, math.sqrt(zz_se ** 2 + r_var) / 4, math.degrees(math.atan2(v, u))
+    r = math.hypot(u, v)
+    r_lo = max(r - RAYLEIGH_975 * math.sqrt(max(u_var, v_var)), 0.0)
+    return (1 + zz) / 4 + r / 4, (1 + zz - Z95 * zz_se) / 4 + r_lo / 4, math.degrees(math.atan2(v, u))
 
 
 def _phase_bell_check(name: str, settings: Sequence[Setting], bits: Sequence[np.ndarray], lines: list[str],
@@ -796,14 +803,14 @@ def _phase_bell_check(name: str, settings: Sequence[Setting], bits: Sequence[np.
             e[s.basis] = (float(par.mean()), math.sqrt(max(1 - par.mean() ** 2, 1e-12) / len(par)))
     if not set(BELL_PHASE_BASES) <= set(e):
         return None
-    f, f_se, theta = bell_fidelity_any_phase(e)
-    ok = f - Z95 * f_se > 0.5
+    f, f_lo, theta = bell_fidelity_any_phase(e)
+    ok = f_lo > 0.5
     pair = "A,B" if name.endswith("mediated") else "A,M"
     corr = " ".join(f"<{bs}>={e[bs][0]:+.3f}" for bs in BELL_PHASE_BASES)
     lines.append(f"Entanglement check, {name[6:]:8s} ({pair}): {corr}  ->  fidelity with the closest "
-                 f"(|00>+e^(i {theta:+.0f} deg)|11>)/sqrt2 >= {f:.3f} +- {Z95 * f_se:.3f}  "
+                 f"(|00>+e^(i {round(theta):+d} deg)|11>)/sqrt2 = {f:.3f}, >= {f_lo:.3f} (95%)  "
                  f"{'entangled' if ok else 'NOT shown to be entangled'}")
-    metrics[name] = {**{bs: e[bs] for bs in BELL_PHASE_BASES}, "fidelity_lower": f, "fidelity_se": f_se,
+    metrics[name] = {**{bs: e[bs] for bs in BELL_PHASE_BASES}, "fidelity": f, "fidelity_lower95": f_lo,
                      "phase_deg": theta, "entangled": ok}
     return ok
 

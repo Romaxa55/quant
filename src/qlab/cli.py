@@ -253,6 +253,9 @@ def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
     try:
+        if args.phase_robust_bell:
+            raise ValueError("--phase-robust-bell chooses the circuits of a new run; a saved run is analysed "
+                             "with the Bell circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None
