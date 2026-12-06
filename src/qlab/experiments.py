@@ -165,7 +165,7 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted."""
     triple = F.check_triple(triple)
-    preps = tuple(sorted(set(preps)))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     settings = F.plan(rounds, preps=preps, phase_bell=phase_bell)
     extra = {}
     if tuple(preps) != F.SIGNS:

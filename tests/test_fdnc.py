@@ -489,6 +489,14 @@ def test_fidelity_with_the_closest_phase():
     assert f > 0.5 and f_lo <= 0.5
 
 
+def test_phase_robust_bound_takes_the_larger_component_error():
+    # u = <XX> - <YY> is sharp here, v = <XY> + <YX> is not: the margin must use v's error
+    e = {"ZZ": (0.0, 0.001), "XX": (0.95, 0.001), "YY": (-0.95, 0.001), "XY": (0.0, 0.003), "YX": (0.0, 0.003)}
+    f, f_lo, _ = F.bell_fidelity_any_phase(e)
+    assert f == pytest.approx(0.725)
+    assert f_lo == pytest.approx((1 - F.Z95 * 0.001) / 4 + (1.9 - F.RAYLEIGH_975 * math.sqrt(2 * 0.003 ** 2)) / 4)
+
+
 @pytest.mark.parametrize("zz", [1.0, 0.999, 0.9])
 def test_phase_robust_bound_keeps_its_level_on_separable_states(zz):
     """(1 + ZZ)/4 + r/4 with r = 0 is at most 1/2; theta fitted to noise must not push it over in > 2.5%."""

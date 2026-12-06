@@ -784,7 +784,8 @@ def bell_fidelity_any_phase(e: dict[str, tuple[float, float]]) -> tuple[float, f
     (1 + <ZZ>)/4 + r/4 with r = |(<XX> - <YY>, <XY> + <YX>)|. Every such state is maximally entangled, so F > 1/2
     proves entanglement whatever the phase. theta comes from the same data, so the bound avoids the delta method:
     r >= r_hat - 2.72 sigma (sigma = the larger component error; a 2-D Gaussian tail, valid also for r near 0)
-    and <ZZ> >= <ZZ>_hat - 1.96 se, each 97.5%, jointly >= 95%.
+    and <ZZ> >= <ZZ>_hat - 1.96 se (normal approximation: it under-covers slightly when |<ZZ>| is within ~0.01
+    of 1), each 97.5%, jointly >= 95%. All five bases must see the same state: drift between circuits is assumed away.
     """
     zz, zz_se = e["ZZ"]
     u, u_var = e["XX"][0] - e["YY"][0], e["XX"][1] ** 2 + e["YY"][1] ** 2
