@@ -1,0 +1,467 @@
+{
+ "note": "Exploratory probes after the preregistered 6-3-1 FDNC replication gave NO VERDICT (runs/20261206-120303-fdnc_6-3-1-qi_Tuna-9.json). Each circuit carries the exact cQASM sent to Tuna-9 and its counts. Count keys are classical bit strings, bit 0 rightmost. Phase of a qubit prepared in |+> = atan2(<Y>, <X>) from its X- and Y-basis circuits.",
+ "probes": [
+  {
+   "purpose": "CZ phase: target in |+>, control in |0> or |1>, one CZ between barriers, target measured in X and Y (c0 = target, c1 = control); 'idle' = the same without the CZ. Ideal phase 0 / 180 deg.",
+   "time": "2026-12-06T06:39:25+00:00",
+   "backend": "Tuna-9",
+   "job_ids": [
+    "978585",
+    "978586",
+    "978587",
+    "978588",
+    "978589"
+   ],
+   "shots": 4096,
+   "circuits": [
+    {
+     "name": "czphase-cz-c30-t1-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nCZ q[3], q[1]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 4014,
+      "01": 40,
+      "10": 41,
+      "11": 1
+     }
+    },
+    {
+     "name": "czphase-cz-c30-t1-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nCZ q[3], q[1]\nbarrier q[3]\nbarrier q[1]\nSdag q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 1932,
+      "01": 2133,
+      "10": 12,
+      "11": 19
+     }
+    },
+    {
+     "name": "czphase-cz-c31-t1-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nX q[3]\nbarrier q[3]\nbarrier q[1]\nCZ q[3], q[1]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 418,
+      "01": 598,
+      "10": 135,
+      "11": 2945
+     }
+    },
+    {
+     "name": "czphase-cz-c31-t1-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nX q[3]\nbarrier q[3]\nbarrier q[1]\nCZ q[3], q[1]\nbarrier q[3]\nbarrier q[1]\nSdag q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 629,
+      "01": 518,
+      "10": 1743,
+      "11": 1206
+     }
+    },
+    {
+     "name": "czphase-cz-c10-t3-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[1]\nbarrier q[3]\nCZ q[1], q[3]\nbarrier q[1]\nbarrier q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 3923,
+      "01": 160,
+      "10": 9,
+      "11": 4
+     }
+    },
+    {
+     "name": "czphase-cz-c10-t3-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[1]\nbarrier q[3]\nCZ q[1], q[3]\nbarrier q[1]\nbarrier q[3]\nSdag q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 2455,
+      "01": 1623,
+      "10": 9,
+      "11": 9
+     }
+    },
+    {
+     "name": "czphase-cz-c11-t3-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[1]\nH q[3]\nbarrier q[1]\nbarrier q[3]\nCZ q[1], q[3]\nbarrier q[1]\nbarrier q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 51,
+      "01": 98,
+      "10": 649,
+      "11": 3298
+     }
+    },
+    {
+     "name": "czphase-cz-c11-t3-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[1]\nH q[3]\nbarrier q[1]\nbarrier q[3]\nCZ q[1], q[3]\nbarrier q[1]\nbarrier q[3]\nSdag q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 112,
+      "01": 48,
+      "10": 2148,
+      "11": 1788
+     }
+    },
+    {
+     "name": "czphase-cz-c60-t3-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[6]\nbarrier q[3]\nCZ q[6], q[3]\nbarrier q[6]\nbarrier q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 3920,
+      "01": 137,
+      "10": 26,
+      "11": 13
+     }
+    },
+    {
+     "name": "czphase-cz-c60-t3-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[6]\nbarrier q[3]\nCZ q[6], q[3]\nbarrier q[6]\nbarrier q[3]\nSdag q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 2167,
+      "01": 1885,
+      "10": 21,
+      "11": 23
+     }
+    },
+    {
+     "name": "czphase-cz-c61-t3-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nX q[6]\nbarrier q[6]\nbarrier q[3]\nCZ q[6], q[3]\nbarrier q[6]\nbarrier q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 43,
+      "01": 154,
+      "10": 683,
+      "11": 3216
+     }
+    },
+    {
+     "name": "czphase-cz-c61-t3-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nX q[6]\nbarrier q[6]\nbarrier q[3]\nCZ q[6], q[3]\nbarrier q[6]\nbarrier q[3]\nSdag q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 103,
+      "01": 79,
+      "10": 2411,
+      "11": 1503
+     }
+    },
+    {
+     "name": "czphase-cz-c30-t6-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nCZ q[3], q[6]\nbarrier q[3]\nbarrier q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 3996,
+      "01": 66,
+      "10": 33,
+      "11": 1
+     }
+    },
+    {
+     "name": "czphase-cz-c30-t6-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nCZ q[3], q[6]\nbarrier q[3]\nbarrier q[6]\nSdag q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 1947,
+      "01": 2107,
+      "10": 22,
+      "11": 20
+     }
+    },
+    {
+     "name": "czphase-cz-c31-t6-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[3]\nH q[6]\nbarrier q[3]\nbarrier q[6]\nCZ q[3], q[6]\nbarrier q[3]\nbarrier q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 341,
+      "01": 758,
+      "10": 153,
+      "11": 2844
+     }
+    },
+    {
+     "name": "czphase-cz-c31-t6-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[3]\nH q[6]\nbarrier q[3]\nbarrier q[6]\nCZ q[3], q[6]\nbarrier q[3]\nbarrier q[6]\nSdag q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 582,
+      "01": 549,
+      "10": 1594,
+      "11": 1371
+     }
+    },
+    {
+     "name": "czphase-idle-c30-t1-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 4024,
+      "01": 32,
+      "10": 40
+     }
+    },
+    {
+     "name": "czphase-idle-c30-t1-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nbarrier q[3]\nbarrier q[1]\nSdag q[1]\nH q[1]\nb[0] = measure q[1]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 1806,
+      "01": 2251,
+      "10": 17,
+      "11": 22
+     }
+    },
+    {
+     "name": "czphase-idle-c10-t3-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[1]\nbarrier q[3]\nbarrier q[1]\nbarrier q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 3998,
+      "01": 85,
+      "10": 13
+     }
+    },
+    {
+     "name": "czphase-idle-c10-t3-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[3]\nbarrier q[1]\nbarrier q[3]\nbarrier q[1]\nbarrier q[3]\nSdag q[3]\nH q[3]\nb[0] = measure q[3]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 2393,
+      "01": 1684,
+      "10": 9,
+      "11": 10
+     }
+    },
+    {
+     "name": "czphase-idle-c30-t6-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 4022,
+      "01": 41,
+      "10": 33
+     }
+    },
+    {
+     "name": "czphase-idle-c30-t6-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[6]\nSdag q[6]\nH q[6]\nb[0] = measure q[6]\nb[1] = measure q[3]\n",
+     "counts": {
+      "00": 1974,
+      "01": 2087,
+      "10": 17,
+      "11": 18
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "Phase a neighbour picks up while the mediator is measured mid-circuit: spectator s in |+>, mediator in |0> or |1> measured (c0), then s in X or Y (c1). bell-orig = the mediated Bell check of qlab fdnc on A=6, M=3, B=1 (c0 = mid X of M, c1 = A, c2 = B); bell-fix = the same with one barrier after CX(M,B), so B's last H runs before M is measured.",
+   "time": "2026-12-06T06:43:17+00:00",
+   "backend": "Tuna-9",
+   "job_ids": [
+    "978590",
+    "978591",
+    "978592",
+    "978593"
+   ],
+   "shots": 4096,
+   "circuits": [
+    {
+     "name": "mphase-m30-s1-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 717,
+      "01": 6,
+      "10": 3355,
+      "11": 18
+     }
+    },
+    {
+     "name": "mphase-m30-s1-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nbarrier q[3]\nbarrier q[1]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[1]\nSdag q[1]\nH q[1]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 3425,
+      "01": 23,
+      "10": 643,
+      "11": 5
+     }
+    },
+    {
+     "name": "mphase-m31-s1-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nX q[3]\nbarrier q[3]\nbarrier q[1]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 105,
+      "01": 639,
+      "10": 462,
+      "11": 2890
+     }
+    },
+    {
+     "name": "mphase-m31-s1-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[1]\nX q[3]\nbarrier q[3]\nbarrier q[1]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[1]\nSdag q[1]\nH q[1]\nb[1] = measure q[1]\n",
+     "counts": {
+      "00": 426,
+      "01": 3071,
+      "10": 96,
+      "11": 503
+     }
+    },
+    {
+     "name": "mphase-m30-s6-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[6]\nH q[6]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 3580,
+      "01": 26,
+      "10": 487,
+      "11": 3
+     }
+    },
+    {
+     "name": "mphase-m30-s6-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[6]\nbarrier q[3]\nbarrier q[6]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[6]\nSdag q[6]\nH q[6]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 1012,
+      "01": 6,
+      "10": 3056,
+      "11": 22
+     }
+    },
+    {
+     "name": "mphase-m31-s6-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[3]\nH q[6]\nbarrier q[3]\nbarrier q[6]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[6]\nH q[6]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 463,
+      "01": 2957,
+      "10": 88,
+      "11": 588
+     }
+    },
+    {
+     "name": "mphase-m31-s6-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[3]\nH q[6]\nbarrier q[3]\nbarrier q[6]\nb[0] = measure q[3]\nbarrier q[3]\nbarrier q[6]\nSdag q[6]\nH q[6]\nb[1] = measure q[6]\n",
+     "counts": {
+      "00": 152,
+      "01": 859,
+      "10": 454,
+      "11": 2631
+     }
+    },
+    {
+     "name": "mphase-m20-s5-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[5]\nbarrier q[2]\nbarrier q[5]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[5]\nH q[5]\nb[1] = measure q[5]\n",
+     "counts": {
+      "00": 3838,
+      "01": 96,
+      "10": 128,
+      "11": 34
+     }
+    },
+    {
+     "name": "mphase-m20-s5-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[5]\nbarrier q[2]\nbarrier q[5]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[5]\nSdag q[5]\nH q[5]\nb[1] = measure q[5]\n",
+     "counts": {
+      "00": 1826,
+      "01": 57,
+      "10": 2166,
+      "11": 47
+     }
+    },
+    {
+     "name": "mphase-m21-s5-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[2]\nH q[5]\nbarrier q[2]\nbarrier q[5]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[5]\nH q[5]\nb[1] = measure q[5]\n",
+     "counts": {
+      "00": 91,
+      "01": 3868,
+      "10": 3,
+      "11": 134
+     }
+    },
+    {
+     "name": "mphase-m21-s5-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[2]\nH q[5]\nbarrier q[2]\nbarrier q[5]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[5]\nSdag q[5]\nH q[5]\nb[1] = measure q[5]\n",
+     "counts": {
+      "00": 50,
+      "01": 1685,
+      "10": 57,
+      "11": 2304
+     }
+    },
+    {
+     "name": "mphase-m20-s4-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[4]\nbarrier q[2]\nbarrier q[4]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[4]\nH q[4]\nb[1] = measure q[4]\n",
+     "counts": {
+      "00": 3577,
+      "01": 128,
+      "10": 316,
+      "11": 75
+     }
+    },
+    {
+     "name": "mphase-m20-s4-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nH q[4]\nbarrier q[2]\nbarrier q[4]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[4]\nSdag q[4]\nH q[4]\nb[1] = measure q[4]\n",
+     "counts": {
+      "00": 2681,
+      "01": 109,
+      "10": 1191,
+      "11": 115
+     }
+    },
+    {
+     "name": "mphase-m21-s4-X",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[2]\nH q[4]\nbarrier q[2]\nbarrier q[4]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[4]\nH q[4]\nb[1] = measure q[4]\n",
+     "counts": {
+      "00": 233,
+      "01": 3552,
+      "10": 20,
+      "11": 291
+     }
+    },
+    {
+     "name": "mphase-m21-s4-Y",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[2] b\n\nX q[2]\nH q[4]\nbarrier q[2]\nbarrier q[4]\nb[0] = measure q[2]\nbarrier q[2]\nbarrier q[4]\nSdag q[4]\nH q[4]\nb[1] = measure q[4]\n",
+     "counts": {
+      "00": 78,
+      "01": 2928,
+      "10": 38,
+      "11": 1052
+     }
+    },
+    {
+     "name": "bell-orig-ZZ",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[3] b\n\nH q[6]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[3]\nCZ q[6], q[3]\nH q[3]\nCZ q[3], q[1]\nH q[1]\nH q[3]\nb[0] = measure q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nb[1] = measure q[6]\nb[2] = measure q[1]\n",
+     "counts": {
+      "000": 324,
+      "001": 253,
+      "010": 705,
+      "011": 575,
+      "100": 1008,
+      "101": 783,
+      "110": 288,
+      "111": 160
+     }
+    },
+    {
+     "name": "bell-orig-XX",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[3] b\n\nH q[6]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[3]\nCZ q[6], q[3]\nH q[3]\nCZ q[3], q[1]\nH q[1]\nH q[3]\nb[0] = measure q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[6]\nb[1] = measure q[6]\nb[2] = measure q[1]\n",
+     "counts": {
+      "000": 959,
+      "001": 237,
+      "010": 402,
+      "011": 605,
+      "100": 299,
+      "101": 704,
+      "110": 687,
+      "111": 203
+     }
+    },
+    {
+     "name": "bell-fix-ZZ",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[3] b\n\nH q[6]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[3]\nCZ q[6], q[3]\nH q[3]\nCZ q[3], q[1]\nH q[1]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[3]\nb[0] = measure q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nb[1] = measure q[6]\nb[2] = measure q[1]\n",
+     "counts": {
+      "000": 1180,
+      "001": 861,
+      "010": 232,
+      "011": 169,
+      "100": 149,
+      "101": 123,
+      "110": 793,
+      "111": 589
+     }
+    },
+    {
+     "name": "bell-fix-XX",
+     "cqasm": "version 3.0\n\nqubit[9] q\nbit[3] b\n\nH q[6]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[3]\nCZ q[6], q[3]\nH q[3]\nCZ q[3], q[1]\nH q[1]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[3]\nb[0] = measure q[3]\nbarrier q[6]\nbarrier q[3]\nbarrier q[1]\nH q[1]\nH q[6]\nb[1] = measure q[6]\nb[2] = measure q[1]\n",
+     "counts": {
+      "000": 550,
+      "001": 513,
+      "010": 553,
+      "011": 427,
+      "100": 692,
+      "101": 453,
+      "110": 536,
+      "111": 372
+     }
+    }
+   ]
+  }
+ ]
+}
