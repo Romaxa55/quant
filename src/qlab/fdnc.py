@@ -649,7 +649,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             ok = entangled[name] = f_lo - Z95 * f_se > 0.5
             pair = "A,B" if name.endswith("mediated") else "A,M"
             lines.append(f"Entanglement check, {name[5:]:8s} ({pair}): <XX>={e['XX'][0]:+.3f} <ZZ>={e['ZZ'][0]:+.3f}"
-                         f"  ->  Bell fidelity >= {_down(f_lo, 3)} +- {Z95 * f_se:.3f}  "
+                         f"  ->  Bell fidelity >= {_down(f_lo, 3)} +- {_up(Z95 * f_se, 3)}  "
                          f"{'entangled' if ok else 'NOT shown to be entangled'}")
             metrics[name] = {"XX": e["XX"], "ZZ": e["ZZ"], "fidelity_lower": f_lo, "fidelity_se": f_se,
                              "entangled": ok}
@@ -825,7 +825,7 @@ def _up(x: float, digits: int) -> str:
 def _down(x: float, digits: int) -> str:
     """Lower bounds are rounded down, so a printed bound is never tighter than the computed one."""
     q = 10 ** digits
-    return f"{math.floor(x * q + 1e-9) / q + 0.0:.{digits}f}"
+    return f"{math.floor(x * q + 1e-9) / q:.{digits}f}"
 
 
 def setting_from_name(name: str) -> Setting:
