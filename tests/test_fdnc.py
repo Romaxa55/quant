@@ -547,10 +547,14 @@ def test_phase_robust_bound_keeps_its_level_on_separable_states(zz):
 
 def test_witness_circuits_never_get_the_phase_bell_barrier():
     a, m, b = TRIPLE
-    for s in F.plan((1, 2, 4)) + F.plan((1, 2, 4), preps=((0, 0), (0, 1)), phase_bell=True):
+    for s in F.plan((1, 2, 4)) + F.plan((1, 2, 4), preps=((0, 0), (0, 1)), phase_bell=True) + MID_BARRIER_PLAN:
         if s.variant == "mediated":
             ops = F.build_ops(s, TRIPLE)
             assert all(ops[i + 1][0] == "mid" for i, op in enumerate(ops) if op == ("cx", m, b))
+
+
+MID_BARRIER_PLAN = F.plan((1, 2, 4), variants=("mediated", "mediated-barrier"), preps=((0, 0), (0, 1)),
+                          phase_bell=True)
 
 
 def test_phase_robust_bell_and_preparations_on_ideal_simulator():
@@ -629,3 +633,134 @@ def test_from_run_with_preparations_notes_a_choice_made_at_reanalysis(tmp_path, 
     assert "restricted" not in out and "Preparations: 0+, 0- only" in out and "bellp" not in out
     assert cli.main(["fdnc", "--from-run", str(own), "--preps", "1+,1-"]) == 2
     assert cli.main(["fdnc", "--from-run", str(own), "--phase-robust-bell"]) == 2
+
+
+@pytest.mark.parametrize("name", ["20261206-053653-fdnc_4-2-5-qi_Tuna-9.json", "20261206-120303-fdnc_6-3-1-qi_Tuna-9.json",
+                                  "20261206-135438-fdnc_4-2-5-qi_Tuna-9.json"])
+def test_saved_runs_keep_their_circuit_order(name):
+    """The resume and provenance checks rebuild a run's circuits from its options: the plan must not move."""
+    import json
+
+    meta = json.loads((RUNS / name).read_text())["meta"]
+    sets = [F.setting_from_name(n) for n in meta["settings"]]
+    rounds = sorted({s.rounds for s in sets if s.variant in F.WITNESSES})
+    preps = F.parse_preps(",".join(meta["preps"])) if "preps" in meta else F.SIGNS
+    assert [s.name for s in F.plan(rounds, preps=preps, phase_bell="bell" in meta)] == meta["settings"]
+
+
+def test_mid_barrier_plan_and_circuits():
+    a, m, b = TRIPLE
+    sets = MID_BARRIER_PLAN
+    kinds = [s.variant for s in sets]
+    assert kinds.count("spam") == 2 and kinds.count("mediated") == 6 and kinds.count("mediated-barrier") == 6
+    assert kinds.count("bellp-mediated") == 5 and len(sets) == 19 and "direct" not in kinds
+    assert all(F.setting_from_name(s.name) == s for s in sets) and len({s.name for s in sets}) == 19
+    assert F.Setting("mediated-barrier", 2, 0, 1).name == "fdnc-mediated-barrier-k2-0-"
+    s = F.Setting("mediated-barrier", 2, 0, 1)
+    assert s.mediated and s.n_mid == 2 and s.n_clbits == 4 and s.barrier_before_mid
+    ops = F.build_ops(s, TRIPLE)
+    cx = [i for i, op in enumerate(ops) if op == ("cx", m, b)]
+    assert len(cx) == 2 and all(ops[i + 1] == ("barrier", a, m, b) and ops[i + 2][0] == "mid" for i in cx)
+    same = F.build_ops(F.Setting("mediated", 2, 0, 1), TRIPLE)
+    assert [op for op in ops if op[0] != "barrier"] == [op for op in same if op[0] != "barrier"]
+    assert F.plan((1, 2, 4)) == F.plan((1, 2, 4), variants=F.VARIANTS)  # default unchanged
+    with pytest.raises(ValueError, match="phase_bell"):
+        F.plan((1, 2), variants=("mediated", "mediated-barrier"))
+    assert F.plan((1, 2), variants=("mediated-barrier",), bell=False)  # no Bell circuits at all is allowed
+    with pytest.raises(ValueError, match="phase-robust"):
+        X.fdnc(TRIPLE, [1, 2], mid_barrier=True)
+    exp = X.fdnc(TRIPLE, [1, 2, 4], preps=A0, phase_bell=True, mid_barrier=True)
+    assert exp.meta["settings"] == [s.name for s in sets] and "witness" in exp.meta
+
+
+def _extra_b_flips(sets, bits, variant, p_round, seed, both=False):
+    """Flip X_B (and with both=True also Z_A) in the B=|-> witness cells of one variant, 1-(1-p)^k of the shots."""
+    rng = np.random.default_rng(seed)
+    out = [arr.copy() for arr in bits]
+    for i, s in enumerate(sets):
+        if s.variant == variant and s.sb == 1:
+            hit = rng.random(len(out[i])) < 1 - (1 - p_round) ** s.rounds
+            out[i][hit, s.n_mid + 1] ^= True
+            if both:
+                out[i][hit, s.n_mid] ^= True
+    return out
+
+
+def test_mid_barrier_run_on_the_noise_model():
+    sets = MID_BARRIER_PLAN
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11)
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["verdict_witness"] == "mediated-barrier" and res.metrics["bellp-mediated"]["entangled"]
+    assert any(line.startswith("Not detected") and "lam(mediated-barrier) <" in line for line in res.lines)
+    assert res.metrics["lam_upper95"] == pytest.approx(
+        max(res.metrics["mediated-barrier"]["lam"], 0) + F.Z95_ONE * res.metrics["mediated-barrier"]["lam_se"])
+    assert not any("Direct gate" in line or "direct" in line.split()[:1] for line in res.lines)
+    row = res.metrics["barrier_check"]["A=|0>"]
+    assert row["outcome"] == "not applicable" and abs(row["asymmetry_sigma"]) < 5  # stim noise is symmetric
+    assert any("the ratio is not read" in line for line in res.lines)
+
+    noise = F.Noise(**{**TUNA_LIKE.__dict__, "joint": 0.03})
+    res = F.analyze(sets, F.simulate(sets, TRIPLE, noise, 60_000, seed=5), TRIPLE)
+    assert any(line.startswith("EXCESS") for line in res.lines)
+    assert res.metrics["mediated"]["lam"] == pytest.approx(0.03, abs=4 * res.metrics["mediated"]["lam_se"])
+
+
+@pytest.mark.parametrize("p_with, outcome, words", [
+    (0.004, "removed", "removes most of the B=|-> excess"),
+    (0.07, "kept", "removes less than half"),
+])
+def test_barrier_check_outcomes(p_with, outcome, words):
+    sets = MID_BARRIER_PLAN
+    base = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11)
+
+    def flips(v):  # X_B already wrong in this share of the B=|-> shots at k=1: an added flip undoes it there
+        i = next(i for i, s in enumerate(sets) if s.variant == v and s.rounds == 1 and s.sb == 1)
+        return float(np.mean(F._zx(sets[i], base[i], "B")[1] < 0))
+
+    bits = _extra_b_flips(sets, base, "mediated", 0.07, seed=1)
+    bits = _extra_b_flips(sets, bits, "mediated-barrier", p_with, seed=2)
+    res = F.analyze(sets, bits, TRIPLE)
+    row = res.metrics["barrier_check"]["A=|0>"]
+    assert row["outcome"] == outcome and row["k"] == 1 and row["asymmetry_sigma"] > 20
+    a_nb, a_b = row["asymmetry"]["mediated"][0], row["asymmetry"]["mediated-barrier"][0]
+    assert a_nb == pytest.approx(0.07 * (1 - 2 * flips("mediated")), abs=0.006)
+    assert a_b == pytest.approx(p_with * (1 - 2 * flips("mediated-barrier")), abs=0.006)
+    assert row["ratio"] == pytest.approx(a_b / a_nb) and 0 < row["ratio_se"] < 0.08
+    assert any(words in line for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)  # independent flips: no covariance
+
+
+def test_control_without_the_barrier_blocks_nothing():
+    sets = MID_BARRIER_PLAN
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11)
+    bits = _extra_b_flips(sets, bits, "mediated", 0.01, seed=3, both=True)  # correlated, only for B=|->
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["control_flags"] and not res.metrics["flags"]
+    assert any(line.startswith("Control without the barrier flagged") and "differs between preparations" in line
+               for line in res.lines)
+    assert any(line.startswith("Not detected") for line in res.lines)
+    lam = res.metrics["barrier_check"]["A=|0>"]["lam_asymmetry"]
+    assert lam["mediated"][0] > 4 * lam["mediated"][1] and abs(lam["mediated-barrier"][0]) < 4 * lam["mediated-barrier"][1]
+    # the same correlated flips in the verdict's witness do block it
+    bits = _extra_b_flips(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11), "mediated-barrier", 0.01,
+                          seed=3, both=True)
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["flags"] and any(line.startswith("NO VERDICT") for line in res.lines)
+
+
+def test_mid_barrier_on_the_command_line(tmp_path, monkeypatch, capsys):
+    from qlab import cli
+
+    assert cli.main(["fdnc", "--triple", "0,1,3", "--rounds", "1,2", "--preps", "0+,0-", "--mid-barrier",
+                     "--stim", "-s", "4000"]) == 2
+    assert "needs --phase-robust-bell" in capsys.readouterr().err
+    assert cli.main(["fdnc", "--triple", "0,1,3", "--rounds", "1,2", "--preps", "0+,0-", "--mid-barrier",
+                     "--phase-robust-bell", "--stim", "-s", "20000", "--seed", "4"]) == 0
+    out = capsys.readouterr().out
+    assert "[15 circuits x 20000 shots, simulator]" in out and "mediated-barrier CNOT A->B through M" in out
+    assert "Barrier check, A=|0>, k=1" in out
+    saved = RUNS / "20261206-135438-fdnc_4-2-5-qi_Tuna-9.json"
+    assert cli.main(["fdnc", "--from-run", str(saved), "--mid-barrier"]) == 2
+    assert "needs --phase-robust-bell" in capsys.readouterr().err
+    assert cli.main(["fdnc", "--from-run", str(saved), "--mid-barrier", "--phase-robust-bell"]) == 2
+    assert "choose the circuits of a new run" in capsys.readouterr().err

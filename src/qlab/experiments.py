@@ -162,21 +162,33 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
 
 
 def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
-         preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False) -> Experiment:
-    """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted."""
+         preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
+         mid_barrier: bool = False) -> Experiment:
+    """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
+
+    mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
+    """
     triple = F.check_triple(triple)
+    if mid_barrier and not phase_bell:
+        raise ValueError("--mid-barrier needs --phase-robust-bell: only those Bell circuits have the same barrier")
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
-    settings = F.plan(rounds, preps=preps, phase_bell=phase_bell)
+    variants = ("mediated", "mediated-barrier") if mid_barrier else F.VARIANTS
+    settings = F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell)
     extra = {}
     if tuple(preps) != F.SIGNS:
         extra["preps"] = [F._prep_key(*p) for p in preps]
     if phase_bell:
         extra["bell"] = "phase-robust: ZZ, XX, YY, XY, YX, barrier before M's measurement"
+    if mid_barrier:
+        extra["witness"] = ("mediated-barrier (the verdict's) and mediated without the barrier (a control); "
+                            "no direct gate")
+    title = ("mediated CNOT with and without a barrier before M's measurement" if mid_barrier
+             else "mediated vs direct CNOT")
 
     def analyze(ex: Execution) -> Report:
         res = F.analyze_strings(settings, [r.bitstrings or [] for r in ex.results], triple, window)
-        return Report("Kalai fully depolarizing noise conjecture (arXiv:2609.33508): mediated vs direct CNOT",
-                      res.lines, res.metrics)
+        return Report(f"Kalai fully depolarizing noise conjecture (arXiv:2609.33508): {title}", res.lines,
+                      res.metrics)
 
     a, m, b = triple
     return Experiment(
