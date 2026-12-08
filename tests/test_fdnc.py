@@ -860,3 +860,24 @@ def test_barrier_check_on_noiseless_and_one_sign_runs():
     res = F.analyze(full, bits, TRIPLE, preps=((0, 0), (1, 0)))
     assert res.metrics["barrier_check"]["outcome"] == "not applicable"
     assert "Barrier check -> not applicable: no A preparation with both B=|+> and B=|->" in res.lines
+
+
+def test_barrier_check_variance_follows_drift_inside_a_circuit():
+    """Flips bunched into the first half of one cell: its variance is the spread of the window means, not binomial."""
+    sets = MID_BARRIER_PLAN
+    bits = _set_b_flips(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, N_DET, seed=11), DET_COUNTS)
+    i = next(i for i, s in enumerate(sets) if s.variant == "mediated" and s.rounds == 1 and s.sb == 1)
+    col = sets[i].n_mid + 1
+    bits[i][:, col] = True  # B=|->: bit 1 is the correct outcome
+    bits[i][np.linspace(0, N_DET // 2, DET_COUNTS["mediated", 1], endpoint=False).astype(int), col] = False
+    row = F.analyze(sets, bits, TRIPLE).metrics["barrier_check"]["A=|0>"]
+    flipped = ~bits[i][:, col]
+    means = [w.mean() for w in np.array_split(flipped.astype(float), N_DET // 4096)]
+    windowed = np.var(means, ddof=1) / len(means)  # batch means, computed independently of the code
+    p = {key: c / N_DET for key, c in DET_COUNTS.items()}
+    binom = {key: q * (1 - q) / N_DET for key, q in p.items()}
+    assert windowed > 5 * binom["mediated", 1]
+    v_nb = windowed + binom["mediated", 0] + binom["spam", 0] + binom["spam", 1]
+    assert row["asymmetry"]["mediated"][1] == pytest.approx(math.sqrt(v_nb), rel=2e-3)
+    e = row["extra_flips"]["mediated -"][1]
+    assert e == pytest.approx(math.sqrt(windowed + binom["spam", 1]), rel=2e-3)
