@@ -678,7 +678,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         flags.append("entanglement of the mediated pair is not shown" +
                      ("" if "bell-mediated" in entangled else " (no bell-mediated circuits in this run)") +
                      ": the conjecture makes no prediction without it")
-    if primary == "mediated-barrier" and any(s.variant == "bell-mediated" for s in settings):
+    if (primary == "mediated-barrier" and any(s.variant == "bell-mediated" for s in settings)
+            and not any(s.variant == "bellp-mediated" for s in settings)):
         flags.append("entanglement was checked without the barrier the mediated-barrier witness has")
     if not entangled.get("bell-direct") and any(s.variant == "direct" for s in settings):
         ref_flags.append("the direct gate is not shown to entangle" +
@@ -743,7 +744,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         lines.append(f"Mediated pair, both outcomes flipped per round: {med.q_both:+.4f} -> weight of D "
                      f"w <= {_up(w_hi, 4)} (95%; Pauli Markovian noise, every flip of both outcomes counted as D)")
         if sig < -3:
-            flags.append(f"mediated: lam is {sig:.1f} sigma below zero, which independent faults cannot do")
+            flags.append(f"{primary}: lam is {sig:.1f} sigma below zero, which independent faults cannot do")
         if flags:
             lines += ["NO VERDICT: " + f for f in flags]
         elif sig >= 5:
@@ -776,13 +777,13 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             elif d_lo > 0:
                 metrics["c_vs_direct_joint_upper95"] = num / d_lo
                 lines.append(f"Kalai, §2.2 (t = joint weight of the direct gate): lam(direct) = {dire.lam:.4f}, "
-                             f"so lam(mediated)/lam(direct) < {_up(num / d_lo, 2)} (95%).")
+                             f"so lam({primary})/lam(direct) < {_up(num / d_lo, 2)} (95%).")
             else:
                 lines.append(f"Kalai, §2.2: the direct gate's own joint weight is not resolved "
                              f"(lam = {dire.lam:+.4f} +- {Z95 * dire.lam_se:.4f}), "
                              "so the §2.2 ratio is undefined here.")
-    if "mediated" in variants and "mediated-barrier" in variants:
-        _barrier_check(settings, bits, variants, spam, lines, metrics)
+    if {"mediated", "mediated-barrier"} <= {s.variant for s in settings}:
+        _barrier_check(settings, bits, variants, spam, window, lines, metrics)
     metrics.update(flags=flags, reference_flags=ref_flags, direct_flags=direct_flags)
     if primary == "mediated-barrier":
         metrics.update(verdict_witness=primary, control_flags=control_flags)
@@ -793,76 +794,96 @@ BARRIER_REPLICATED_SIGMA = 5.0  # the B=|-> excess without the barrier must be t
 BARRIER_RATIO = 0.5  # "most of the excess": the barrier keeps less than this fraction of it
 
 
+def _flip_rate(x: np.ndarray, window: int) -> tuple[float, float]:
+    """Share of flipped outcomes and the variance of that share: binomial, or from the spread between windows of
+    `window` shots when that is larger (drift inside a circuit). Drift between circuits is not in it."""
+    flipped = (x < 0).astype(np.float64)
+    n = len(flipped)
+    p = float(flipped.mean())
+    var = p * (1 - p) / n
+    n_win = n // window
+    if n_win >= 2:
+        parts = np.array_split(flipped, n_win)
+        spread = sum((len(w) / n) ** 2 * (float(w.mean()) - p) ** 2 for w in parts) * n_win / (n_win - 1)
+        var = max(var, spread)
+    return p, var
+
+
 def _barrier_check(settings: Sequence[Setting], bits: Sequence[np.ndarray], variants: dict[str, Variant],
-                   spam: list, lines: list[str], metrics: dict) -> None:
+                   spam: list, window: int, lines: list[str], metrics: dict) -> None:
     """Does the barrier remove the extra X_B flips of B=|-> (B waiting in |1> while M is measured)?
 
-    Per A preparation with both B=|+> and B=|->, at the smallest k: the X_B flips one witness adds over the no-gate
-    circuit, e(B) = flips(k) - flips(no gate); the asymmetry a = e(|->) - e(|+>) without and with the barrier; and
-    r = a(with) / a(without), whose 95% interval decides (the shared no-gate terms enter the covariance).
+    Per A preparation with both B=|+> and B=|->, at the smallest k both witnesses have: the X_B flips one witness
+    adds over the no-gate circuit, e(B) = flips(k) - flips(no gate); the asymmetry a = e(|->) - e(|+>) without and
+    with the barrier; and r = a(with) / a(without), whose 95% interval decides. The shared no-gate circuits enter
+    the covariance of the two asymmetries; the decision uses the printed (outward-rounded) bounds.
     """
-    k = min(s.rounds for s in settings if s.variant == "mediated-barrier")
-
-    def flips(s: Setting, arr: np.ndarray) -> tuple[float, float]:
-        _, x = _zx(s, arr, "B")
-        p = float(np.mean(x < 0))
-        return p, p * (1 - p) / len(x)
-
-    zero = {(s.sa, s.sb): flips(s, arr) for s, arr in spam}
-    cell = {(s.variant, s.sa, s.sb): flips(s, arr) for s, arr in zip(settings, bits, strict=True)
+    pairs = list(zip(settings, bits, strict=True))
+    k = min({s.rounds for s, _ in pairs if s.variant == "mediated"}
+            & {s.rounds for s, _ in pairs if s.variant == "mediated-barrier"}, default=None)
+    zero = {(s.sa, s.sb): _flip_rate(_zx(s, arr, "B")[1], window) for s, arr in spam}
+    both_signs = sorted({sa for sa, sb in zero if (sa, 1 - sb) in zero})
+    if k is None or not both_signs:
+        why = "no round count both witnesses have" if k is None else "no A preparation with both B=|+> and B=|->"
+        lines.append(f"Barrier check -> not applicable: {why}")
+        metrics["barrier_check"] = {"outcome": "not applicable", "why": why}
+        return
+    cell = {(s.variant, s.sa, s.sb): _flip_rate(_zx(s, arr, "B")[1], window) for s, arr in pairs
             if s.variant in ("mediated", "mediated-barrier") and s.rounds == k}
+    witnesses = ("mediated", "mediated-barrier")
     out = {}
-    for sa in sorted({sa for sa, sb in zero if (sa, 1 - sb) in zero}):
+    for sa in both_signs:
         key = f"A=|{sa}>"
         e = {(v, sb): (cell[v, sa, sb][0] - zero[sa, sb][0], cell[v, sa, sb][1] + zero[sa, sb][1])
-             for v in ("mediated", "mediated-barrier") for sb in (0, 1)}
-        var_zero = zero[sa, 0][1] + zero[sa, 1][1]
-        asym = {v: (e[v, 1][0] - e[v, 0][0], cell[v, sa, 1][1] + cell[v, sa, 0][1] + var_zero)
-                for v in ("mediated", "mediated-barrier")}
+             for v in witnesses for sb in (0, 1)}
+        var_zero = zero[sa, 0][1] + zero[sa, 1][1]  # the no-gate terms both asymmetries share
+        asym = {v: (e[v, 1][0] - e[v, 0][0], cell[v, sa, 1][1] + cell[v, sa, 0][1] + var_zero) for v in witnesses}
         (a_nb, v_nb), (a_b, v_b) = asym["mediated"], asym["mediated-barrier"]
-        sig_nb = a_nb / math.sqrt(v_nb)
+        sig_nb = a_nb / math.sqrt(v_nb) if v_nb > 0 else 0.0
         lines.append(f"Barrier check, {key}, k={k}: X_B flips one witness adds over the no-gate circuit, "
                      f"B=|->: {e['mediated', 1][0]:.2%} without the barrier, {e['mediated-barrier', 1][0]:.2%} with; "
                      f"B=|+>: {e['mediated', 0][0]:.2%}, {e['mediated-barrier', 0][0]:.2%}")
-        row = {"k": k, "extra_flips": {f"{v} {'+-'[sb]}": e[v, sb] for v, sb in e},
+        row = {"k": k, "extra_flips": {f"{v} {'+-'[sb]}": (val, math.sqrt(var)) for (v, sb), (val, var) in e.items()},
                "asymmetry": {v: (a, math.sqrt(var)) for v, (a, var) in asym.items()}, "asymmetry_sigma": sig_nb}
         text = (f"  asymmetry B=|-> minus B=|+>: {a_nb:+.2%} +- {Z95 * math.sqrt(v_nb):.2%} without, "
                 f"{a_b:+.2%} +- {Z95 * math.sqrt(v_b):.2%} with (95%)")
         if sig_nb < BARRIER_REPLICATED_SIGMA:
             outcome = "not applicable"
             lines.append(text)
-            lines.append(f"  -> no clear B=|-> excess without the barrier ({sig_nb:+.1f} sigma < "
-                         f"{BARRIER_REPLICATED_SIGMA:.0f}): the ratio is not read")
+            lines.append(f"  -> not applicable: no clear B=|-> excess without the barrier ({sig_nb:+.1f} sigma < "
+                         f"{BARRIER_REPLICATED_SIGMA:.0f}), the ratio is not read")
         else:
             r = a_b / a_nb
             r_se = math.sqrt(max(v_b - 2 * r * var_zero + r * r * v_nb, 0.0)) / a_nb
-            r_lo, r_hi = r - Z95 * r_se, r + Z95 * r_se
-            row.update(ratio=r, ratio_se=r_se)
-            lines.append(f"{text}; ratio with/without {r:.3f}, 95% [{_down(r_lo, 3)}, {_up(r_hi, 3)}]")
-            if r_hi < BARRIER_RATIO:
+            lo, hi = _down(r - Z95 * r_se, 3), _up(r + Z95 * r_se, 3)
+            row.update(ratio=r, ratio_se=r_se, ratio_lower95=float(lo), ratio_upper95=float(hi))
+            lines.append(f"{text}; ratio with/without {r:.3f}, 95% [{lo}, {hi}]")
+            if float(hi) < BARRIER_RATIO:
                 outcome = "removed"
-                lines.append(f"  -> the barrier removes most of the B=|-> excess (ratio < {BARRIER_RATIO}, 95%): "
-                             "consistent with B waiting in |1> while M is measured")
-            elif r_lo > BARRIER_RATIO:
+                lines.append(f"  -> removed: the barrier removes most of the B=|-> excess (ratio < {BARRIER_RATIO}, "
+                             "95%), consistent with B waiting in |1> while M is measured")
+            elif float(lo) > BARRIER_RATIO:
                 outcome = "kept"
-                lines.append(f"  -> the barrier removes less than half of the B=|-> excess (ratio > {BARRIER_RATIO}, "
-                             "95%): B waiting in |1> while M is measured is not its main cause")
+                lines.append(f"  -> kept: the barrier removes less than half of the B=|-> excess (ratio > "
+                             f"{BARRIER_RATIO}, 95%), so B waiting in |1> while M is measured is not its main cause")
             else:
                 outcome = "inconclusive"
                 lines.append(f"  -> inconclusive: the 95% interval of the ratio contains {BARRIER_RATIO}")
         row["outcome"] = outcome
         lam = {}
-        for v in ("mediated", "mediated-barrier"):
-            pp = variants[v].per_prep
+        for v in witnesses:
+            pp = variants[v].per_prep if v in variants else {}
             minus, plus = pp.get(f"{sa}-"), pp.get(f"{sa}+")
             if minus and plus:
                 lam[v] = (minus[0] - plus[0], math.hypot(minus[1], plus[1]))
+        row["lam_asymmetry"] = lam
         if len(lam) == 2:
             (d_nb, s_nb), (d_b, s_b) = lam["mediated"], lam["mediated-barrier"]
-            row["lam_asymmetry"] = lam
             lines.append(f"  lam(B=|->) - lam(B=|+>): {d_nb:+.4f} +- {Z95 * s_nb:.4f} without the barrier, "
                          f"{d_b:+.4f} +- {Z95 * s_b:.4f} with (95%); difference {d_nb - d_b:+.4f} "
                          f"+- {Z95 * math.hypot(s_nb, s_b):.4f}")
+        else:
+            lines.append("  lam(B=|->) - lam(B=|+>): not available, a witness has no per-preparation fit")
         out[key] = row
     metrics["barrier_check"] = out
 
