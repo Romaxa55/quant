@@ -203,7 +203,31 @@ def test_lower_bounds_are_rounded_down():
     assert F._down(-0.0, 3) == "0.000" and F._down(-0.0004, 3) == "-0.001"
 
 
+def test_sigma_is_cut_toward_zero():
+    assert F._sigma(4.954) == "4.9" and F._sigma(4.954, "+") == "+4.9" and F._sigma(5.0) == "5.0"
+    assert F._sigma(math.nextafter(5.0, 0)) == "4.9" and F._sigma(math.nextafter(3.0, 0), "+") == "+2.9"
+    assert F._sigma(-11.47) == "-11.4" and F._sigma(math.nextafter(-3.0, 0)) == "-2.9" and F._sigma(0.0, "+") == "+0.0"
+    assert F._sigma(-0.04, "+") == "+0.0" and F._sigma(float("nan")) == "nan" and F._sigma(float("-inf")) == "-inf"
+    near = [t + d for t in (3.0, 5.0) for d in np.linspace(-0.2, 0.2, 401)]
+    near += [math.nextafter(t, 0) for t in (3.0, 5.0)] + [math.nextafter(t, 10) for t in (3.0, 5.0)]
+    for x in near:
+        for t in (3.0, 5.0):
+            assert (float(F._sigma(x)) >= t) == (x >= t), (x, t)
+        assert (float(F._sigma(-x)) <= -3.0) == (-x <= -3.0), x
+
+
 RUNS = Path(__file__).resolve().parent.parent / "runs"
+
+
+@pytest.mark.parametrize("name, printed", [
+    ("20261209-195956-fdnc_4-2-5-qi_Tuna-9.json", "HINT (4.9 sigma), not a result"),
+    ("20261206-120303-fdnc_6-3-1-qi_Tuna-9.json", "mediated: lam is -11.4 sigma below zero"),
+    ("20261206-135438-fdnc_4-2-5-qi_Tuna-9.json", "Not detected (+2.4 sigma)"),
+    ("20261206-053653-fdnc_4-2-5-qi_Tuna-9.json", "Not detected (+0.7 sigma)"),  # 0.77: plain rounding prints +0.8
+])
+def test_saved_runs_print_sigma_cut_toward_zero(name, printed):
+    sets, bits, triple, data = F.load_run(RUNS / name)
+    assert printed in "\n".join(F.analyze(sets, bits, triple, data["meta"].get("window", 4096)).lines)
 
 
 @pytest.mark.parametrize("name, rounds, printed", [
@@ -820,6 +844,11 @@ def test_barrier_check_subtracts_the_no_gate_circuit():
     base, more = (_det_check(c).metrics["barrier_check"]["A=|0>"] for c in (DET_COUNTS, shifted))
     for v in ("mediated", "mediated-barrier"):
         assert more["asymmetry"][v][0] == pytest.approx(base["asymmetry"][v][0], abs=1e-12)
+
+
+def test_barrier_not_applicable_prints_sigma_cut_toward_zero():
+    res = _det_check({**DET_COUNTS, ("mediated", 1): 1801})  # 4.996 sigma: plain rounding prints "+5.0 sigma < 5"
+    assert "(+4.9 sigma < 5)" in "\n".join(res.lines)
 
 
 def test_barrier_check_inconclusive_and_the_5_sigma_gate():
