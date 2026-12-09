@@ -733,8 +733,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             scope.append(f"{name}: lam differs between preparations (p = {v.homog_p:.2g}); a joint depolarizing "
                          "part would not depend on the input")
         if v.lag_se > 0 and abs(v.lag) > 3 * v.lag_se:
-            scope.append(f"{name}: outcomes correlate across consecutive shots ({_sigma(v.lag / v.lag_se, '+')} sigma): "
-                         "bursts or drift faster than the window")
+            scope.append(f"{name}: outcomes correlate across consecutive shots "
+                         f"({_sigma(v.lag / v.lag_se, '+')} sigma): bursts or drift faster than the window")
 
     med, dire = variants.get(primary), variants.get("direct")
     if med is not None:
@@ -749,8 +749,9 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         if flags:
             lines += ["NO VERDICT: " + f for f in flags]
         elif sig >= 5:
-            lines.append(f"EXCESS: joint part on a pair that never interacted, lam = {med.lam:.4f} ({_sigma(sig)} sigma). "
-                         "Before any claim: rerun, other triples, another backend, full process tomography (§5.1).")
+            lines.append(f"EXCESS: joint part on a pair that never interacted, lam = {med.lam:.4f} "
+                         f"({_sigma(sig)} sigma). Before any claim: rerun, other triples, another backend, "
+                         "full process tomography (§5.1).")
         elif sig >= 3:
             lines.append(f"HINT ({_sigma(sig)} sigma), not a result: replicate before reading anything into it.")
         else:
@@ -851,8 +852,8 @@ def _barrier_check(settings: Sequence[Setting], bits: Sequence[np.ndarray], vari
         if sig_nb < BARRIER_REPLICATED_SIGMA:
             outcome = "not applicable"
             lines.append(text)
-            lines.append(f"  -> not applicable: no clear B=|-> excess without the barrier ({_sigma(sig_nb, '+')} sigma < "
-                         f"{BARRIER_REPLICATED_SIGMA:.0f}), the ratio is not read")
+            lines.append(f"  -> not applicable: no clear B=|-> excess without the barrier "
+                         f"({_sigma(sig_nb, '+')} sigma < {BARRIER_REPLICATED_SIGMA:.0f}), the ratio is not read")
         else:
             r = a_b / a_nb
             r_se = math.sqrt(max(v_b - 2 * r * var_zero + r * r * v_nb, 0.0)) / a_nb
@@ -955,8 +956,10 @@ def _up(x: float, digits: int) -> str:
 
 def _sigma(x: float, sign: str = "") -> str:
     """Distances in sigma are cut toward zero (exactly, via Decimal), so a printed value never reaches a verdict
-    or flag threshold the computed one did not reach: 4.954 prints as 4.9 next to HINT, not 5.0."""
-    return format(Decimal(x).quantize(Decimal("0.1"), rounding=ROUND_DOWN), f"{sign}.1f")
+    or flag threshold the computed one did not reach: 4.954 prints as 4.9 next to HINT, not 5.0. No "-0.0"."""
+    if not math.isfinite(x):
+        return format(x, f"{sign}.1f")
+    return format(Decimal(x).quantize(Decimal("0.1"), rounding=ROUND_DOWN), f"{sign}z.1f")
 
 
 def _down(x: float, digits: int) -> str:
