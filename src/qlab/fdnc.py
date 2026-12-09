@@ -27,6 +27,11 @@ Variants:
     bellp-*    the same in ZZ, XX, YY, XY, YX, with a barrier before M's measurement: fidelity with the closest
                (|00> + e^{i theta}|11>)/sqrt2, so a fixed phase the pair picks up while M is measured (on Tuna-9
                q1 gains +133 deg while q3 is measured) does not hide entanglement
+    mediated-barrier
+               the mediated witness with the same barrier between CX(M,B) and M's measurement, so the target's last
+               gate runs before M is read (QI may otherwise run it after: the target then waits out the measurement
+               in |0> or |1>, depending on the preparation). In a run that has it, it is the verdict's witness (the
+               gate bellp-mediated certifies) and `mediated` is a control that blocks nothing
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -43,7 +48,8 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-VARIANTS = ("mediated", "direct")
+VARIANTS = ("mediated", "direct")  # witness variants of a default run
+WITNESSES = (*VARIANTS, "mediated-barrier")  # every witness variant
 SIGNS = tuple(itertools.product((0, 1), repeat=2))
 BELL_PHASE_BASES = ("ZZ", "XX", "YY", "XY", "YX")
 MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
@@ -59,7 +65,7 @@ Op = tuple
 
 @dataclass(frozen=True)
 class Setting:
-    variant: str  # "mediated" | "direct" | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
+    variant: str  # one of WITNESSES | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
     rounds: int
     sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
     sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
@@ -73,7 +79,12 @@ class Setting:
 
     @property
     def mediated(self) -> bool:
-        return self.variant == "mediated" or self.variant.endswith("-mediated")
+        return "mediated" in self.variant.split("-")
+
+    @property
+    def barrier_before_mid(self) -> bool:
+        """A barrier between CX(M,B) and M's measurement keeps the target's last gate before M is read."""
+        return self.variant in ("bellp-mediated", "mediated-barrier")
 
     @property
     def n_mid(self) -> int:
@@ -90,6 +101,8 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
 
     preps: (sa, sb) preparations of the witness and the no-gate diagnostic (default all four).
     phase_bell: entanglement check in five bases (bellp-*) instead of ZZ and XX (bell-*).
+    variants: witness variants (WITNESSES); the Bell circuits of a pair (mediated or direct) are added once, after
+    the first variant on that pair, so the default plan keeps the order (and shuffle) of earlier runs.
     """
     rounds, variants = sorted(set(rounds)), list(dict.fromkeys(variants))
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))  # order must not change the shuffle
@@ -98,15 +111,20 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
     if len(rounds) < 2 or min(rounds) < 1:
         raise ValueError("need at least two round counts >= 1, e.g. 1,2 (the per-round weight is a slope; "
                          "k = 0 is a diagnostic and always included)")
-    bad = [v for v in variants if v not in VARIANTS]
+    bad = [v for v in variants if v not in WITNESSES]
     if bad or not variants:
-        raise ValueError(f"variants must be among {VARIANTS}, got {bad or variants}")
+        raise ValueError(f"variants must be among {WITNESSES}, got {bad or variants}")
+    if "mediated-barrier" in variants and bell and not phase_bell:
+        raise ValueError("mediated-barrier needs phase_bell: only the phase-robust Bell circuits have its barrier")
     out = [Setting("spam", 0, sa, sb) for sa, sb in preps]
+    paired: set[str] = set()
     for v in variants:
         out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in preps]
-        if bell:
+        pair = "mediated" if Setting(v, 1).mediated else "direct"
+        if bell and pair not in paired:
+            paired.add(pair)
             kind, bases = ("bellp", BELL_PHASE_BASES) if phase_bell else ("bell", ("ZZ", "XX"))
-            out += [Setting(f"{kind}-{v}", 1, basis=b) for b in bases]
+            out += [Setting(f"{kind}-{pair}", 1, basis=b) for b in bases]
     if seed is not None:
         random.Random(seed).shuffle(out)
     return out
@@ -152,7 +170,7 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
     for i in range(s.rounds):
         if s.mediated:
             o += [("cx", a, m), ("cx", m, b)]
-            if s.variant.startswith("bellp"):
+            if s.barrier_before_mid:
                 # the target's last H runs before M is measured: the pair then only picks up a phase
                 o.append(("barrier", a, m, b))
             o += [("mid", m, i), ("joint", a, b)]
@@ -601,7 +619,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         if not keep <= avail:
             raise ValueError(f"preparations {sorted(keep - avail)} are not in this run (it has {sorted(avail)})")
         pairs = [(s, arr) for s, arr in zip(settings, bits, strict=True)
-                 if not (s.variant == "spam" or s.variant in VARIANTS) or (s.sa, s.sb) in keep]
+                 if not (s.variant == "spam" or s.variant in WITNESSES) or (s.sa, s.sb) in keep]
         settings, bits = [s for s, _ in pairs], [arr for _, arr in pairs]
     if window < 2:
         raise ValueError("window must be >= 2 shots")
@@ -613,7 +631,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     spam_preps = sorted({(s.sa, s.sb) for s, _ in spam})
     if len(spam_preps) < 2 or len(spam_preps) != len(spam):
         raise ValueError("no-gate (spam) settings of at least two distinct preparations are required")
-    for v in VARIANTS:
+    for v in WITNESSES:
         for k in sorted({s.rounds for s in settings if s.variant == v}):
             have = sorted({(s.sa, s.sb) for s in settings if s.variant == v and s.rounds == k})
             if have != spam_preps:
@@ -626,9 +644,12 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         keys = [_prep_key(*p) for p in spam_preps]
         lines.append(f"Preparations: {', '.join(keys)} only (of {', '.join(_prep_key(*p) for p in SIGNS)}).")
         metrics["preparations"] = keys
+    # the verdict's witness: with the barrier when the run has it (the gate that bellp-mediated certifies)
+    primary = "mediated-barrier" if any(s.variant == "mediated-barrier" for s in settings) else "mediated"
     flags: list[str] = []  # block the verdict on the mediated pair
     ref_flags: list[str] = []  # the direct gate cannot serve as a reference: no comparison with it at all
     direct_flags: list[str] = []  # the direct gate's covariance is unreliable: no comparison that uses it
+    control_flags: list[str] = []  # the mediated witness without the barrier, next to the barrier one: blocks nothing
 
     # 1. does the gate entangle at all?  F(Phi+) >= (<XX> + <ZZ>)/2 > 1/2 proves entanglement
     entangled: dict[str, bool] = {}
@@ -657,7 +678,10 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         flags.append("entanglement of the mediated pair is not shown" +
                      ("" if "bell-mediated" in entangled else " (no bell-mediated circuits in this run)") +
                      ": the conjecture makes no prediction without it")
-    if not entangled.get("bell-direct"):
+    if (primary == "mediated-barrier" and any(s.variant == "bell-mediated" for s in settings)
+            and not any(s.variant == "bellp-mediated" for s in settings)):
+        flags.append("entanglement was checked without the barrier the mediated-barrier witness has")
+    if not entangled.get("bell-direct") and any(s.variant == "direct" for s in settings):
         ref_flags.append("the direct gate is not shown to entangle" +
                          ("" if "bell-direct" in entangled else " (no bell-direct circuits in this run)"))
 
@@ -668,16 +692,19 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
 
     variants: dict[str, Variant] = {}
-    for name, target in (("direct", "M"), ("mediated", "B")):
+    for name, target in (("direct", "M"), ("mediated", "B"), ("mediated-barrier", "B")):
         parts = {(s.rounds, s.sa, s.sb): _zx(s, arr, target)
                  for s, arr in zip(settings, bits, strict=True) if s.variant == name}
         if parts:
             try:
                 variants[name] = _variant(name, target, parts, [_zx(s, arr, target) for s, arr in spam], window)
             except ValueError as exc:
-                if name != "direct":
+                if name == primary:
                     raise
-                ref_flags.append(f"no usable direct-gate fit: {exc}")  # a broken reference blocks only comparisons
+                if name == "direct":
+                    ref_flags.append(f"no usable direct-gate fit: {exc}")  # a broken reference blocks only comparisons
+                else:
+                    control_flags.append(f"no usable fit: {exc}")
 
     for name, v in variants.items():
         ks = "  ".join(f"k={k}: {v.groups[k].lam:+.4f}" for k in sorted(v.groups))
@@ -698,7 +725,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             "p_detect": v.p_detect, "p_detect_se": v.p_detect_se, "q_both": v.q_both, "q_both_se": v.q_both_se,
             "groups": {str(k): asdict(g) for k, g in sorted(v.groups.items())},
         }
-        scope = direct_flags if name == "direct" else flags
+        scope = direct_flags if name == "direct" else flags if name == primary else control_flags
         if v.fit.dof > 0 and v.fit.p < P_FLAG:
             scope.append(f"{name}: lam does not grow linearly with k (fit p = {v.fit.p:.2g})")
         if v.homog_p < P_FLAG:
@@ -708,7 +735,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             scope.append(f"{name}: outcomes correlate across consecutive shots ({v.lag / v.lag_se:+.1f} sigma): "
                          "bursts or drift faster than the window")
 
-    med, dire = variants.get("mediated"), variants.get("direct")
+    med, dire = variants.get(primary), variants.get("direct")
     if med is not None:
         sig = med.lam / med.lam_se if med.lam_se > 0 else 0.0
         lam_hi = max(med.lam, 0.0) + Z95_ONE * med.lam_se
@@ -717,7 +744,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         lines.append(f"Mediated pair, both outcomes flipped per round: {med.q_both:+.4f} -> weight of D "
                      f"w <= {_up(w_hi, 4)} (95%; Pauli Markovian noise, every flip of both outcomes counted as D)")
         if sig < -3:
-            flags.append(f"mediated: lam is {sig:.1f} sigma below zero, which independent faults cannot do")
+            flags.append(f"{primary}: lam is {sig:.1f} sigma below zero, which independent faults cannot do")
         if flags:
             lines += ["NO VERDICT: " + f for f in flags]
         elif sig >= 5:
@@ -726,10 +753,11 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         elif sig >= 3:
             lines.append(f"HINT ({sig:.1f} sigma), not a result: replicate before reading anything into it.")
         else:
-            lines.append(f"Not detected ({sig:+.1f} sigma): lam(mediated) < {_up(lam_hi, 4)} per round "
+            lines.append(f"Not detected ({sig:+.1f} sigma): lam({primary}) < {_up(lam_hi, 4)} per round "
                          "(95% one-sided).")
         lines += ["Direct gate unusable as a reference: " + f for f in ref_flags]
         lines += ["Direct gate flagged (its covariance enters nothing above): " + f for f in direct_flags]
+        lines += ["Control without the barrier flagged (enters nothing above): " + f for f in control_flags]
         if dire is not None and not flags and not ref_flags:
             num = max(med.lam, 0.0) + Z95 * med.lam_se  # 97.5% here and 97.5% on the denominator: 95% jointly
             den = dire.p_detect - Z95 * dire.p_detect_se
@@ -749,13 +777,115 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             elif d_lo > 0:
                 metrics["c_vs_direct_joint_upper95"] = num / d_lo
                 lines.append(f"Kalai, §2.2 (t = joint weight of the direct gate): lam(direct) = {dire.lam:.4f}, "
-                             f"so lam(mediated)/lam(direct) < {_up(num / d_lo, 2)} (95%).")
+                             f"so lam({primary})/lam(direct) < {_up(num / d_lo, 2)} (95%).")
             else:
                 lines.append(f"Kalai, §2.2: the direct gate's own joint weight is not resolved "
                              f"(lam = {dire.lam:+.4f} +- {Z95 * dire.lam_se:.4f}), "
                              "so the §2.2 ratio is undefined here.")
+    if {"mediated", "mediated-barrier"} <= {s.variant for s in settings}:
+        _barrier_check(settings, bits, variants, spam, window, lines, metrics)
     metrics.update(flags=flags, reference_flags=ref_flags, direct_flags=direct_flags)
+    if primary == "mediated-barrier":
+        metrics.update(verdict_witness=primary, control_flags=control_flags)
     return Result(lines, metrics)
+
+
+BARRIER_REPLICATED_SIGMA = 5.0  # the B=|-> excess without the barrier must be this clear before the ratio is read
+BARRIER_RATIO = 0.5  # "most of the excess": the barrier keeps less than this fraction of it
+
+
+def _flip_rate(x: np.ndarray, window: int) -> tuple[float, float]:
+    """Share of flipped outcomes and the variance of that share: binomial, or from the spread between windows of
+    `window` shots when that is larger (drift inside a circuit). Drift between circuits is not in it."""
+    flipped = (x < 0).astype(np.float64)
+    n = len(flipped)
+    p = float(flipped.mean())
+    var = p * (1 - p) / n
+    n_win = n // window
+    if n_win >= 2:
+        parts = np.array_split(flipped, n_win)
+        spread = sum((len(w) / n) ** 2 * (float(w.mean()) - p) ** 2 for w in parts) * n_win / (n_win - 1)
+        var = max(var, spread)
+    return p, var
+
+
+def _barrier_check(settings: Sequence[Setting], bits: Sequence[np.ndarray], variants: dict[str, Variant],
+                   spam: list, window: int, lines: list[str], metrics: dict) -> None:
+    """Does the barrier remove the extra X_B flips of B=|-> (B waiting in |1> while M is measured)?
+
+    Per A preparation with both B=|+> and B=|->, at the smallest k both witnesses have: the X_B flips one witness
+    adds over the no-gate circuit, e(B) = flips(k) - flips(no gate); the asymmetry a = e(|->) - e(|+>) without and
+    with the barrier; and r = a(with) / a(without), whose 95% interval decides. The shared no-gate circuits enter
+    the covariance of the two asymmetries; the decision uses the printed (outward-rounded) bounds.
+    """
+    pairs = list(zip(settings, bits, strict=True))
+    k = min({s.rounds for s, _ in pairs if s.variant == "mediated"}
+            & {s.rounds for s, _ in pairs if s.variant == "mediated-barrier"}, default=None)
+    zero = {(s.sa, s.sb): _flip_rate(_zx(s, arr, "B")[1], window) for s, arr in spam}
+    both_signs = sorted({sa for sa, sb in zero if (sa, 1 - sb) in zero})
+    if k is None or not both_signs:
+        why = "no round count both witnesses have" if k is None else "no A preparation with both B=|+> and B=|->"
+        lines.append(f"Barrier check -> not applicable: {why}")
+        metrics["barrier_check"] = {"outcome": "not applicable", "why": why}
+        return
+    cell = {(s.variant, s.sa, s.sb): _flip_rate(_zx(s, arr, "B")[1], window) for s, arr in pairs
+            if s.variant in ("mediated", "mediated-barrier") and s.rounds == k}
+    witnesses = ("mediated", "mediated-barrier")
+    out = {}
+    for sa in both_signs:
+        key = f"A=|{sa}>"
+        e = {(v, sb): (cell[v, sa, sb][0] - zero[sa, sb][0], cell[v, sa, sb][1] + zero[sa, sb][1])
+             for v in witnesses for sb in (0, 1)}
+        var_zero = zero[sa, 0][1] + zero[sa, 1][1]  # the no-gate terms both asymmetries share
+        asym = {v: (e[v, 1][0] - e[v, 0][0], cell[v, sa, 1][1] + cell[v, sa, 0][1] + var_zero) for v in witnesses}
+        (a_nb, v_nb), (a_b, v_b) = asym["mediated"], asym["mediated-barrier"]
+        sig_nb = a_nb / math.sqrt(v_nb) if v_nb > 0 else 0.0
+        lines.append(f"Barrier check, {key}, k={k}: X_B flips one witness adds over the no-gate circuit, "
+                     f"B=|->: {e['mediated', 1][0]:.2%} without the barrier, {e['mediated-barrier', 1][0]:.2%} with; "
+                     f"B=|+>: {e['mediated', 0][0]:.2%}, {e['mediated-barrier', 0][0]:.2%}")
+        row = {"k": k, "extra_flips": {f"{v} {'+-'[sb]}": (val, math.sqrt(var)) for (v, sb), (val, var) in e.items()},
+               "asymmetry": {v: (a, math.sqrt(var)) for v, (a, var) in asym.items()}, "asymmetry_sigma": sig_nb}
+        text = (f"  asymmetry B=|-> minus B=|+>: {a_nb:+.2%} +- {Z95 * math.sqrt(v_nb):.2%} without, "
+                f"{a_b:+.2%} +- {Z95 * math.sqrt(v_b):.2%} with (95%)")
+        if sig_nb < BARRIER_REPLICATED_SIGMA:
+            outcome = "not applicable"
+            lines.append(text)
+            lines.append(f"  -> not applicable: no clear B=|-> excess without the barrier ({sig_nb:+.1f} sigma < "
+                         f"{BARRIER_REPLICATED_SIGMA:.0f}), the ratio is not read")
+        else:
+            r = a_b / a_nb
+            r_se = math.sqrt(max(v_b - 2 * r * var_zero + r * r * v_nb, 0.0)) / a_nb
+            lo, hi = _down(r - Z95 * r_se, 3), _up(r + Z95 * r_se, 3)
+            row.update(ratio=r, ratio_se=r_se, ratio_lower95=float(lo), ratio_upper95=float(hi))
+            lines.append(f"{text}; ratio with/without {r:.3f}, 95% [{lo}, {hi}]")
+            if float(hi) < BARRIER_RATIO:
+                outcome = "removed"
+                lines.append(f"  -> removed: the barrier removes most of the B=|-> excess (ratio < {BARRIER_RATIO}, "
+                             "95%), consistent with B waiting in |1> while M is measured")
+            elif float(lo) > BARRIER_RATIO:
+                outcome = "kept"
+                lines.append(f"  -> kept: the barrier removes less than half of the B=|-> excess (ratio > "
+                             f"{BARRIER_RATIO}, 95%), so B waiting in |1> while M is measured is not its main cause")
+            else:
+                outcome = "inconclusive"
+                lines.append(f"  -> inconclusive: the 95% interval of the ratio contains {BARRIER_RATIO}")
+        row["outcome"] = outcome
+        lam = {}
+        for v in witnesses:
+            pp = variants[v].per_prep if v in variants else {}
+            minus, plus = pp.get(f"{sa}-"), pp.get(f"{sa}+")
+            if minus and plus:
+                lam[v] = (minus[0] - plus[0], math.hypot(minus[1], plus[1]))
+        row["lam_asymmetry"] = lam
+        if len(lam) == 2:
+            (d_nb, s_nb), (d_b, s_b) = lam["mediated"], lam["mediated-barrier"]
+            lines.append(f"  lam(B=|->) - lam(B=|+>): {d_nb:+.4f} +- {Z95 * s_nb:.4f} without the barrier, "
+                         f"{d_b:+.4f} +- {Z95 * s_b:.4f} with (95%); difference {d_nb - d_b:+.4f} "
+                         f"+- {Z95 * math.hypot(s_nb, s_b):.4f}")
+        else:
+            lines.append("  lam(B=|->) - lam(B=|+>): not available, a witness has no per-preparation fit")
+        out[key] = row
+    metrics["barrier_check"] = out
 
 
 def _prep_key(sa: int, sb: int) -> str:
@@ -838,7 +968,7 @@ def setting_from_name(name: str) -> Setting:
     m = re.fullmatch(r"fdnc-bellp-(direct|mediated)-(ZZ|XX|YY|XY|YX)", name)
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
-    m = re.fullmatch(r"fdnc-(spam|mediated|direct)-k(\d+)-([01])([+-])", name)
+    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct)-k(\d+)-([01])([+-])", name)
     if not m:
         raise ValueError(f"not an fdnc circuit name: {name!r}")
     return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"))
@@ -863,7 +993,7 @@ def load_run(path) -> tuple[list[Setting], list[np.ndarray], tuple[int, int, int
 def select_rounds(settings: Sequence[Setting], bits: Sequence[np.ndarray], rounds: Iterable[int]):
     """Keep the witness settings with the given k (plus spam and bell); for runs where long k decayed."""
     keep = set(rounds)
-    pairs = [(s, b) for s, b in zip(settings, bits, strict=True) if s.variant not in VARIANTS or s.rounds in keep]
+    pairs = [(s, b) for s, b in zip(settings, bits, strict=True) if s.variant not in WITNESSES or s.rounds in keep]
     return [s for s, _ in pairs], [b for _, b in pairs]
 
 

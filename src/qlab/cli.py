@@ -53,7 +53,7 @@ def _build(args) -> X.Experiment:
             return X.qrng(args.bytes, args.qubits)
         case "fdnc":
             return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
-                          args.phase_robust_bell)
+                          args.phase_robust_bell, args.mid_barrier)
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 
@@ -253,15 +253,15 @@ def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
     try:
-        if args.phase_robust_bell:
-            raise ValueError("--phase-robust-bell chooses the circuits of a new run; a saved run is analysed "
-                             "with the Bell circuits it has")
+        if args.phase_robust_bell or args.mid_barrier:
+            raise ValueError("--phase-robust-bell and --mid-barrier choose the circuits of a new run; a saved run is "
+                             "analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None
         if args.use_rounds:
             rounds = sorted(set(_ints(args.use_rounds)))
-            have = sorted({s.rounds for s in settings if s.variant in F.VARIANTS})
+            have = sorted({s.rounds for s in settings if s.variant in F.WITNESSES})
             if not set(rounds) <= set(have):
                 raise ValueError(f"--use-rounds {rounds}: this run has k in {have}")
             settings, bits = F.select_rounds(settings, bits, rounds)
@@ -302,7 +302,7 @@ def _fdnc_stim(args, exp: X.Experiment, shots: int) -> int:
     """Same circuits on a local stim model: independent faults plus an optional joint (Kalai) term."""
     noise = F.Noise(p2=args.p2, p1=args.p1, readout=args.readout, prep=args.prep, idle=args.idle,
                     joint=args.joint)
-    settings = F.plan(_ints(args.rounds), preps=_preps(args), phase_bell=args.phase_robust_bell)
+    settings = [F.setting_from_name(name) for name in exp.meta["settings"]]  # exactly the circuits of a real run
     triple = exp.meta["triple"]
     bits = F.simulate(settings, triple, noise, shots, seed=args.seed or 0)
     res = F.analyze(settings, bits, triple, _window(args))
@@ -398,6 +398,10 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--phase-robust-bell", action="store_true",
                    help="entanglement check in ZZ, XX, YY, XY, YX with a barrier before M's measurement: "
                         "fidelity with the closest (|00>+e^(i theta)|11>)/sqrt2, robust to a fixed phase")
+    f.add_argument("--mid-barrier", action="store_true",
+                   help="needs --phase-robust-bell: the mediated witness also with a barrier before M's measurement "
+                        "(B's last gate then runs before M is read); that one is the verdict's witness, the one "
+                        "without the barrier a control, and the barrier check compares them; no direct gate")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),
