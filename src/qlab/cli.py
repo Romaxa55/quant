@@ -144,7 +144,7 @@ def cmd_experiment(args) -> int:
     if getattr(args, "stim", False):
         return _fdnc_stim(args, exp, shots)
     if getattr(args, "from_run", None):
-        return _fdnc_from_run(args)
+        return _phone_from_run(args, exp) if args.experiment == "phone" else _fdnc_from_run(args)
     if args.draw:
         for qc in exp.circuits:
             print(f"--- {qc.name}")
@@ -267,6 +267,25 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
 
 def _preps(args) -> tuple[tuple[int, int], ...]:
     return F.parse_preps(args.preps) if getattr(args, "preps", None) else F.SIGNS
+
+
+def _phone_from_run(args, exp: X.Experiment) -> int:
+    """Re-analyse a saved phone run from its counts: no network, nothing submitted."""
+    path = Path(args.from_run)
+    try:
+        data = json.loads(path.read_text())
+        names = data.get("meta", {}).get("circuits")
+        if data.get("experiment") != "phone" or names != [qc.name for qc in exp.circuits]:
+            raise ValueError(f"{path.name} is not a run of these phone circuits")
+        if len(data["counts"]) != len(names):
+            raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(names)} circuits")
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
+    _, lines, _ = P.analyze_counts(data["counts"], data["meta"].get("phases", P.PHASES))
+    print("\n".join(lines))
+    return 0
 
 
 def _fdnc_from_run(args) -> int:
@@ -417,6 +436,7 @@ def parser() -> argparse.ArgumentParser:
                              "decoherence control")
     ph.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
+    ph.add_argument("--from-run", help="re-analyse a saved runs/*.json from its counts instead of running anything")
     f = sub.add_parser("fdnc", parents=[common],
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
     f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")

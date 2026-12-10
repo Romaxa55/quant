@@ -32,7 +32,10 @@ def mid_record(counts: dict[str, int]) -> None:
     n = sum(counts.values())
 
     def bit(key: str, j: int) -> int:
-        return int(key[::-1][j])  # classical bit 0 is rightmost
+        k = key.replace(" ", "")
+        if len(k) > 7:
+            raise ValueError(f"counts key {key!r} has more than 7 classical bits")
+        return int(k.zfill(7)[-1 - j])  # classical bit 0 is rightmost, as in phone._bits; bit 6 = Q mid-circuit
 
     paper = sum(c for k, c in counts.items() if bit(k, roles["P"]) == bit(k, 6))
     memory = sum(c for k, c in counts.items() if bit(k, roles["F"]) != bit(k, 6))

@@ -159,3 +159,21 @@ def test_cli_runs_on_the_simulator(capsys):
 
     assert main(["phone", "-s", "300", "--seed", "2"]) == 0
     assert "Message transfer" in capsys.readouterr().out
+
+
+def test_from_run_reanalyses_saved_counts_offline(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    counts = _ideal(shots=2000)
+    names = [qc.name for qc in P.plan(P.DEFAULT_LAYOUT)]
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps({"experiment": "phone", "backend": "Tuna-9", "job_ids": ["1", "2"], "counts": counts,
+                               "meta": {"circuits": names, "phases": P.PHASES}}))
+    assert main(["phone", "--from-run", str(run), "-t", "qi:Tuna-9"]) == 0  # the target is never contacted
+    out = capsys.readouterr().out
+    assert out.splitlines()[1:] == P.analyze_counts(counts)[1]
+    run.write_text(json.dumps({"experiment": "fdnc", "counts": counts, "meta": {"circuits": names}}))
+    assert main(["phone", "--from-run", str(run)]) == 2
+    assert "not a run of these phone circuits" in capsys.readouterr().err
