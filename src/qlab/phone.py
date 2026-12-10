@@ -276,15 +276,22 @@ def verdict(fams: dict[str, Family]) -> list[str]:
         f"certified, fidelity >= {f_lo:.3f} > 1/2" if f_lo > 0.5 else f"not certified, fidelity >= {f_lo:.3f}"))
     ratio_hi = (abs(env.coherence) + Z95 * env.coherence_se) / abs(coh.coherence) if coh.coherence else math.nan
     env_moved = lo(env) > 0.5
-    env_ok = env_moved and ratio_hi < RATIO_MAX
+    env_ok = env_moved and ratio_hi <= RATIO_MAX
     diff = coh.transfer - env.transfer
     diff_se = math.hypot(coh.transfer_se, env.transfer_se)
-    out.append(f"Environment family: transfer {'shown' if env_moved else 'not shown'}; |c| <= {ratio_hi:.3f} of the "
-               f"coherent one (95% one-sided); transfer coherent minus environment {diff:+.4f}, "
-               f"95% [{diff - 1.96 * diff_se:+.4f}, {diff + 1.96 * diff_se:+.4f}]")
+    out.append(f"Environment family: transfer {'shown' if env_moved else 'not shown'}; |c| = {env.coherence_z:.1f} "
+               f"errors, <= {ratio_hi:.3f} of the coherent one (95% one-sided); transfer coherent minus environment "
+               f"{diff:+.4f}, 95% [{diff - 1.96 * diff_se:+.4f}, {diff + 1.96 * diff_se:+.4f}]")
     if coherent and not env_ok:
-        out.append("  the environment control did not work (no transfer, or coherence left): check the circuits and "
-                   "the readout first; no reading")
+        if not env_moved:
+            why = "no transfer in it"
+        elif env.coherence_z > RAYLEIGH_5SIGMA:
+            why = f"coherence left in it (|c| > {RAYLEIGH_5SIGMA} errors): E did not record the outcome"
+        else:
+            why = (f"its coherence is not shown, but the coherent |c| is too small to bound it below {RATIO_MAX} "
+                   "of that")
+        out.append(f"  the environment control did not work ({why}): check the circuits and the readout first; "
+                   "no reading")
     out.append(f"Measured family (descriptive): transfer {mea.transfer:.4f}, |c| = {mea.coherence_z:.1f} errors "
                f"({abs(mea.coherence) / abs(coh.coherence) if coh.coherence else math.nan:.3f} of the coherent one)")
     if moved and coherent and env_ok:

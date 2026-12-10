@@ -96,6 +96,40 @@ def test_only_the_target_pair_counts_as_coherence():
         assert f.fidelity == pytest.approx(0.5, abs=1e-3)
 
 
+def _vec(*strings):
+    import numpy as np
+
+    v = np.zeros(64, complex)
+    for s in strings:
+        v[sum(b << i for i, b in enumerate(s))] = 1 / math.sqrt(len(strings))
+    return v
+
+
+def test_no_other_pair_of_strings_reads_as_coherence():
+    a, _ = P.TARGET["phone"]
+    for idx in range(32):
+        x = tuple((idx >> i) & 1 for i in range(6))
+        xbar = tuple(1 - b for b in x)
+        z, pars = _exact([_vec(x, xbar)], [1.0])
+        expected = 0.5 if a in (x, xbar) else 0.0
+        assert abs(P.family("coherent", z, pars).coherence) == pytest.approx(expected, abs=1e-4), x
+
+
+def test_coherence_is_the_target_matrix_element_for_any_state():
+    import numpy as np
+
+    rng = np.random.default_rng(5)
+    a, b = (sum(v << i for i, v in enumerate(s)) for s in P.TARGET["phone"])
+    for alpha in (0.7, -2.0, 3.0):
+        target = np.zeros(64, complex)
+        target[a], target[b] = 1 / math.sqrt(2), cmath.exp(1j * alpha) / math.sqrt(2)
+        noise = [s / np.linalg.norm(s) for s in rng.normal(size=(7, 64)) + 1j * rng.normal(size=(7, 64))]
+        states, weights = [target, *noise], [0.4, *(0.6 * rng.dirichlet(np.ones(7)))]
+        rho_ba = sum(w * s[b] * s[a].conj() for s, w in zip(states, weights, strict=True))
+        z, pars = _exact(states, weights)
+        assert abs(P.family("coherent", z, pars).coherence - rho_ba) < 1e-5
+
+
 def test_layout_must_be_coupled_and_distinct():
     assert P.check_layout(P.DEFAULT_LAYOUT, TUNA9)["F"] == 4
     with pytest.raises(ValueError, match="M-P"):
