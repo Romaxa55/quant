@@ -13,6 +13,7 @@ from pathlib import Path
 
 from qlab import experiments as X
 from qlab import fdnc as F
+from qlab import phone as P
 from qlab.backends import (
     Execution,
     RunResult,
@@ -51,6 +52,8 @@ def _build(args) -> X.Experiment:
             return X.grover(args.marked, args.iterations)
         case "qrng":
             return X.qrng(args.bytes, args.qubits)
+        case "phone":
+            return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "fdnc":
             if args.copies is not None and not args.twirl:
                 raise ValueError("--copies goes with --twirl")
@@ -162,10 +165,14 @@ def cmd_experiment(args) -> int:
         else:
             min_q = max(qc.num_qubits for qc in exp.circuits)
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
-            if "triple" in exp.meta and args.target.startswith("qi:") and not target.is_hardware:
+            mid = "triple" in exp.meta or "layout" in exp.meta  # both read mid-circuit measurements
+            if mid and args.target.startswith("qi:") and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
                                   "classical bits (mid-circuit results are lost); "
                                   "run fdnc on a QI QPU, ideal, or --stim")
+            if "layout" in exp.meta:
+                cmap = getattr(target.backend, "coupling_map", None)
+                P.check_layout(list(exp.meta["layout"].values()), cmap.get_edges() if cmap is not None else None)
             if "triple" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 F.check_triple(exp.meta["triple"], cmap.get_edges() if cmap is not None else None)
@@ -403,6 +410,11 @@ def parser() -> argparse.ArgumentParser:
     q = sub.add_parser("qrng", parents=[common], help="quantum random number generator")
     q.add_argument("--bytes", type=int, default=32)
     q.add_argument("--qubits", type=int, default=4)
+    ph = sub.add_parser("phone", parents=[common],
+                        help="Violaris's inter-branch message transfer (a Wigner's-friend 'Everett phone') with a "
+                             "decoherence control")
+    ph.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
+                    help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
     f = sub.add_parser("fdnc", parents=[common],
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
     f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")

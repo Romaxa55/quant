@@ -10,6 +10,7 @@ from qiskit import QuantumCircuit
 
 from qlab import circuits as C
 from qlab import fdnc as F
+from qlab import phone as P
 from qlab.backends import Execution
 
 CLASSICAL_CHSH_BOUND = 2.0
@@ -215,4 +216,23 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         transpile=F.transpile_options(triple), save_shots=True,
         meta={"triple": [a, m, b], "settings": [s.name for s in settings], "window": window, **extra,
               "shots_format": "per circuit: packbits of a shots x clbits bool matrix, column i = classical bit i"},
+    )
+
+
+def phone(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Experiment:
+    """Violaris's inter-branch message transfer on physical qubits Q,R,F,A,M,P,E, with a decoherence control."""
+    P.check_layout(layout, None)
+
+    def analyze(ex: Execution) -> Report:
+        _, lines, metrics = P.analyze_counts([r.counts for r in ex.results], j)
+        return Report("Inter-branch message transfer (Violaris, arXiv:2601.08102) with a decoherence control",
+                      lines, metrics)
+
+    circuits = P.plan(layout, j)
+    return Experiment(
+        "phone", circuits, analyze, shots=8192,
+        tags=["layout=" + ",".join(map(str, layout))],
+        transpile={"optimization_level": 1, "initial_layout": list(range(max(layout) + 1)), "routing_method": "none"},
+        meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],
+              "counts_format": "classical bit i = Q,R,F,A,M,P for i = 0..5; bit 6 = Q's mid-circuit outcome"},
     )
