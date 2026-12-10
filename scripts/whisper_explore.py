@@ -54,7 +54,8 @@ def message(path: str) -> None:
         print(f"q{r}: P(0) bit 1 minus bit 0 {d:+.4f} +- {welch:.4f} (Welch, {d / welch:+.1f}); after a straight line "
               f"({slope * (n - 1):+.4f} over the run) {dr:+.4f} +- {ser:.4f} ({dr / ser:+.1f}); inside batches "
               f"{beta:+.4f} +- {seb:.4f} ({beta / seb:+.1f}, sign per batch {signs})")
-        print(f"     spread between circuits {st.pstdev(p):.4f} overall, {within:.4f} inside batches; shot noise {shot:.4f}")
+        print(f"     spread between circuits {st.pstdev(p):.4f} overall, {within:.4f} inside batches; "
+              f"shot noise {shot:.4f}")
 
 
 def calibration(path: str) -> None:
@@ -69,4 +70,4 @@ def calibration(path: str) -> None:
 
 if __name__ == "__main__":
     for path in sys.argv[1:]:
-        (calibration if "whisper-cal" in path else message)(path)
+        (calibration if json.load(open(path))["experiment"] == "whisper-cal" else message)(path)
