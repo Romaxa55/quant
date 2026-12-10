@@ -1144,3 +1144,220 @@ def test_gate_check_decides_on_five_decimals():
     assert gate["outcome"] == "gate adds" and gate["lower95"] == 0.00008
     lines, metrics = _mid_only_lines(0.0, se / math.sqrt(2), med=(0.000105, se / math.sqrt(2)))
     assert metrics["gate_check"]["outcome"] == "not resolved" and metrics["gate_check"]["lower95"] == 0.0
+
+
+# ---------------------------------------------------------------- sign theorem and growth shape
+
+@pytest.mark.parametrize("variant,preps", [("mediated", F.SIGNS), ("mediated-barrier", F.SIGNS),
+                                           ("mid-only", ((0, 0), (0, 1)))])
+def test_no_one_sided_fault_reaches_the_other_outcome(variant, preps):
+    for k in (1, 2):
+        for sa, sb in preps:
+            assert F.one_sided_faults(F.Setting(variant, k, sa, sb), (4, 2, 5)) == []
+
+
+@pytest.mark.parametrize("block,who,obs", [
+    ([("h", 5), ("cx", 4, 5), ("h", 5)], 4, 1),  # CZ(A,B): X_B becomes Z_A X_B, a fault on A flips x_B
+    ([("h", 5), ("cx", 5, 4), ("h", 5)], 5, 0),  # Z_A becomes X_B Z_A, a fault on B flips z_A
+    ([("h", 5), ("cx", 2, 5), ("h", 5)], 2, 1),  # CZ(M,B) with M in |0>: X_B becomes Z_M X_B
+])
+def test_one_sided_faults_catch_a_coupling(block, who, obs):
+    import ast
+
+    a, m, b = T = (4, 2, 5)
+    s = F.Setting("mediated-barrier", 1, 0, 0)
+    ops = F.build_ops(s, T)
+    i = ops.index(("barrier", a, m, b))
+    bad = F.one_sided_faults(s, T, ops=[*ops[: i + 1], *block, *ops[i + 1:]])
+    assert bad and all(f" on {who} before" in v and obs in ast.literal_eval(v.split("flips ")[1]) for v in bad), bad
+    if who == m:  # the prep's H on B and the inserted one are merged by stim; the point between them is tried too
+        assert "X on 2 before H 5 flips [1]" in bad
+
+
+def test_one_sided_faults_need_target_b():
+    with pytest.raises(ValueError, match="target is B"):
+        F.one_sided_faults(F.Setting("direct", 1), (4, 2, 5))
+
+
+@pytest.mark.parametrize("p10,p01,p11", [(0.1, 0, 0), (0, 0.1, 0), (0.05, 0.05, 0), (0.02, 0.03, 0.006),
+                                         (0, 0, 0.01), (0.1, 0.2, 0.02), (0.3, 0.1, 0.0)])
+def test_location_term_is_the_exact_log_ratio_with_the_sign_of_the_covariance(p10, p01, p11):
+    p00 = 1 - p10 - p01 - p11
+    zx, z, x = p00 + p11 - p10 - p01, p00 + p01 - p10 - p11, p00 + p10 - p01 - p11
+    term = F.location_term(p10, p01, p11)
+    assert term == pytest.approx(math.log(zx / (z * x)), abs=1e-15)
+    c = p11 - (p10 + p11) * (p01 + p11)
+    assert np.sign(term) == np.sign(c) or abs(term) < 1e-15 and c == 0
+
+
+def test_location_term_rejects_impossible_inputs():
+    for args in ((-0.01, 0, 0), (0.3, 0.2, 0), (0, 0, 0.5)):
+        with pytest.raises(ValueError):
+            F.location_term(*args)
+
+
+def _sign_model(s, seed, extra=None):
+    """Random Pauli channels on A, M, B, A-M and M-B (never on A and B together), random readout and preparation;
+    `extra(circuit)` after every CX(M,B), i.e. once per round."""
+    import stim
+
+    a, m, b = T = (4, 2, 5)
+    r = np.random.default_rng(seed)
+    c = stim.Circuit()
+    c.append("X_ERROR", list(T), 0.01)
+    for inst in F.to_stim(F.build_ops(s, T), F.Noise(), T):
+        for group in inst.target_groups():
+            q = [t.value for t in group]
+            if inst.name == "M":
+                c.append("M", group, float(r.uniform(0, 0.03)))
+            else:
+                c.append(stim.CircuitInstruction(inst.name, group, inst.gate_args_copy()))
+            if inst.name == "CX":
+                c.append("PAULI_CHANNEL_2", q, list(r.dirichlet(np.ones(16))[1:] * r.uniform(0, 0.06)))
+                if extra and q == [m, b]:
+                    extra(c)
+            if inst.name in ("H", "X", "CX", "M"):
+                for t in T:
+                    c.append("PAULI_CHANNEL_1", [t], list(r.dirichlet(np.ones(4))[1:] * r.uniform(0, 0.02)))
+    return c
+
+
+def _sign_ys(extra=None, shots=1 << 18, ks=(1, 2, 4)):
+    out = {}
+    for k in ks:
+        parts = []
+        for j, (sa, sb) in enumerate(F.SIGNS):
+            s = F.Setting("mediated-barrier", k, sa, sb)
+            c = _sign_model(s, 100 * k + j, extra)
+            parts.append(F._zx(s, c.compile_sampler(seed=100 * k + j).sample(shots // 4), "B"))
+        g = F._stats(parts, 4096)
+        out[k] = (-math.log1p(-g.lam), g.lam_se / (1 - g.lam))
+    return out
+
+
+def test_sign_theorem_on_random_local_pauli_noise():
+    for k, (y, se) in _sign_ys().items():
+        assert abs(y) < 4 * se, (k, y, se)  # exactly 0 in expectation, however strong
+
+
+@pytest.mark.parametrize("kind", ["exclusive", "joint"])
+def test_a_location_on_a_and_b_adds_its_term_every_round(kind):
+    import stim
+
+    a, b = 4, 5
+    if kind == "joint":
+        def extra(c):
+            c.append("CORRELATED_ERROR", [stim.target_x(a), stim.target_z(b)], 0.004)
+        term = F.location_term(0, 0, 0.004)
+    else:
+        def extra(c):
+            c.append("CORRELATED_ERROR", [stim.target_x(a)], 0.05)
+            c.append("ELSE_CORRELATED_ERROR", [stim.target_z(b)], 0.05)
+        term = F.location_term(0.05, 0.95 * 0.05, 0)
+    assert (term > 0) == (kind == "joint")
+    for k, (y, se) in _sign_ys(extra).items():
+        assert abs(y - k * term) < 4 * se, (k, y, k * term, se)
+
+
+def _mixed_run(noise_a, noise_b, shots, ks=(1, 2, 4, 8), seed=0):
+    """Every circuit gets half its shots from noise_a and half from noise_b, shuffled together."""
+    sets = [F.Setting("spam", 0, sa, sb) for sa, sb in F.SIGNS]
+    sets += [F.Setting("mediated-barrier", k, sa, sb) for k in ks for sa, sb in F.SIGNS]
+    one = F.simulate(sets, TRIPLE, noise_a, shots // 2, seed=seed)
+    two = F.simulate(sets, TRIPLE, noise_b, shots // 2, seed=seed + 1000)
+    r = np.random.default_rng(seed)
+    return sets, [np.concatenate([x, y])[r.permutation(shots)] for x, y in zip(one, two, strict=True)]
+
+
+def test_growth_shape_tells_a_joint_term_from_rates_that_drift_together():
+    sets, bits = _mixed_run(F.Noise(), F.Noise(p2=0.06), 1 << 16)  # no joint term: half quiet, half noisy
+    drift = F.growth_shape(sets, bits, "mediated-barrier").metrics
+    assert drift["k"] == [0, 1, 2, 4, 8]
+    for k, y, se in zip(drift["k"], drift["y"], drift["se"], strict=True):
+        z = (1 - 16 * 0.06 / 15) ** k  # <z> = <x> on the noisy half
+        assert abs(y - math.log((1 + z * z) / 2 / ((1 + z) / 2) ** 2)) < 4 * se + 1e-4, (k, y, se)
+    assert drift["fits"]["c + lam*k"]["p"] < 1e-3
+    assert drift["fits"]["c + beta*k^2"]["chi2"] < drift["fits"]["c + lam*k"]["chi2"] / 10
+    full = drift["fits"]["c + lam*k + beta*k^2"]
+    assert full["params"]["beta"] > 5 * full["se"]["beta"]
+    assert abs(drift["slope_next_shot"]) < 4 * drift["slope_next_shot_se"]  # shuffled: nothing outlasts a shot
+
+    sets, bits = _mixed_run(F.Noise(p2=0.02, joint=0.01), F.Noise(p2=0.02, joint=0.01), 1 << 16, seed=5)
+    joint = F.growth_shape(sets, bits, "mediated-barrier").metrics
+    assert joint["fits"]["c + lam*k"]["p"] > 1e-3
+    full = joint["fits"]["c + lam*k + beta*k^2"]
+    assert abs(full["params"]["beta"]) < 4 * full["se"]["beta"] and full["params"]["lam"] > 0
+
+
+def test_growth_shape_needs_k0_and_a_b_target():
+    sets, bits = _mixed_run(F.Noise(), F.Noise(), 4096, ks=(1, 2))
+    with pytest.raises(ValueError, match="target is B"):
+        F.growth_shape(sets, bits, "direct")
+    with pytest.raises(ValueError, match="spam circuits"):
+        F.growth_shape(sets[4:], bits[4:], "mediated-barrier")
+
+
+def test_shape_on_the_command_line(capsys):
+    from qlab import cli
+
+    saved = RUNS / "20261210-142859-fdnc_4-2-5-qi_Tuna-9.json"
+    assert cli.main(["fdnc", "--from-run", str(saved), "--shape"]) == 0
+    out = capsys.readouterr().out
+    assert "Growth with k (mediated-barrier; exploratory" in out and "Growth with k (mid-only;" in out
+    assert "k=8: <z x> = 0.007, the signal decayed; left out" in out
+    for line in ("  k=0: y = +0.00003 +- 0.00008\n  k=1: y = +0.00093 +- 0.00022",
+                 "lam = +0.00076 +- 0.00007; chi2 1.82 / 3, p 0.612",
+                 "beta = +0.00012 +- 0.00001; chi2 19.68 / 3, p 0.000",
+                 "beta = +0.00002 +- 0.00003; chi2 1.28 / 2, p 0.527",
+                 "next shot's x)/<zx> = -0.00002 +- 0.00010, of y = +0.00076 +- 0.00011"):
+        assert line in out, line
+    settings, bits, _, _ = F.load_run(saved)
+    mid = F.growth_shape(settings, bits, "mid-only").metrics
+    spam = [F._zx(s, x, "B") for s, x in zip(settings, bits, strict=True) if s.variant == "spam" and s.sa == 0]
+    g = F._stats(spam, 4096)
+    assert mid["y"][0] == pytest.approx(-math.log1p(-g.lam))  # k=0 from A=|0> only, as mid-only's preparations
+    assert cli.main(["fdnc", "--stim", "--shape", "-s", "1000"]) == 2
+    assert "use it with --from-run" in capsys.readouterr().err
+
+
+def test_growth_shape_takes_k0_from_the_variants_own_preparations():
+    sets = [F.Setting("spam", 0, sa, sb) for sa, sb in F.SIGNS]
+    sets += [F.Setting("mid-only", k, 0, sb) for k in (1, 2) for sb in (0, 1)]
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 8192, seed=3)
+    y0 = F.growth_shape(sets, bits, "mid-only").metrics["y"][0]
+    g = F._stats([F._zx(s, x, "B") for s, x in zip(sets, bits, strict=True) if s.variant == "spam" and s.sa == 0], 4096)
+    assert y0 == pytest.approx(-math.log1p(-g.lam))
+    assert F.growth_shape(sets, bits, "mid-only", preps=[(0, 1)]).metrics["y"][0] == pytest.approx(
+        -math.log1p(-F._stats([F._zx(sets[1], bits[1], "B")], 4096).lam))
+
+
+def _blocked_run(block, shots=1 << 16, ks=(1, 2, 4, 8), p=0.06, seed=7):
+    """Every circuit alternates blocks of `block` shots from a noiseless chip and from DEPOLARIZE2(p): drift that
+    outlasts a shot."""
+    sets = [F.Setting("spam", 0, sa, sb) for sa, sb in F.SIGNS]
+    sets += [F.Setting("mediated-barrier", k, sa, sb) for k in ks for sa, sb in F.SIGNS]
+    one = F.simulate(sets, TRIPLE, F.Noise(), shots // 2, seed=seed)
+    two = F.simulate(sets, TRIPLE, F.Noise(p2=p), shots // 2, seed=seed + 1000)
+    out = []
+    for x, y in zip(one, two, strict=True):
+        n = x.shape[1]
+        out.append(np.stack([x.reshape(-1, block, n), y.reshape(-1, block, n)], axis=1).reshape(-1, n))
+    return sets, out
+
+
+def test_next_shot_covariance_sees_drift_that_outlasts_a_shot():
+    sets, bits = _blocked_run(512)
+    wide = F.growth_shape(sets, bits, "mediated-barrier", window=4096).metrics
+    assert wide["slope_y"] > 5 * wide["slope_y_se"]
+    both = math.hypot(wide["slope_y_se"], wide["slope_next_shot_se"])
+    assert abs(wide["slope_next_shot"] - wide["slope_y"]) < 4 * both
+    narrow = F.growth_shape(sets, bits, "mediated-barrier", window=256).metrics  # windows inside the blocks
+    assert abs(narrow["slope_y"]) < 4 * narrow["slope_y_se"]
+
+
+def test_growth_shape_says_when_too_few_points_are_left():
+    sets = [F.Setting("spam", 0, 0, sb) for sb in (0, 1)]
+    sets += [F.Setting("mediated-barrier", k, 0, sb) for k in (1, 40) for sb in (0, 1)]
+    bits = F.simulate(sets, TRIPLE, TUNA_LIKE, 8192, seed=2)
+    res = F.growth_shape(sets, bits, "mediated-barrier")
+    assert res.metrics["fits"] == {} and res.lines[-1] == "  only k = [0, 1] left: too few points for a fit"

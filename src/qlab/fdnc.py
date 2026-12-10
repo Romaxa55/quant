@@ -387,6 +387,54 @@ def both_flip_mechanisms(s: Setting, triple: Sequence[int], crosstalk: Sequence[
     return out
 
 
+def one_sided_faults(s: Setting, triple: Sequence[int], ops: Sequence[Op] | None = None) -> list[str]:
+    """Single-qubit Paulis that break the premise of the sign theorem, tried before every elementary operation of
+    the noiseless circuit: a Pauli on M that flips an outcome, one on A that flips the target's, one on the target
+    that flips Z_A. Empty for the mediated witnesses and mid-only: Z_A and X_B, carried back through the circuit,
+    stay on A and on B. So noise on M, on A-M, on M-B or on one of A, B alone cannot correlate the two outcomes;
+    only an event that acts on A and B at the same moment can (see location_term)."""
+    import stim
+
+    if not s.mid_measured:
+        raise ValueError(f"{s.variant}: the premise is about the witnesses whose target is B")
+    a, m, b = triple
+    insts = []
+    for inst in to_stim(build_ops(s, triple) if ops is None else ops, Noise(), triple):
+        for group in inst.target_groups():  # stim merges consecutive gates of one kind: split them
+            insts.append(stim.CircuitInstruction(inst.name, group, inst.gate_args_copy()))
+    out = []
+    for i, (q, p) in itertools.product(range(len(insts)), itertools.product((a, m, b), "XYZ")):
+        c = stim.Circuit()
+        for j, inst in enumerate(insts):
+            if j == i:
+                c.append(f"{p}_ERROR", [q], 0.1)
+            c.append(inst)
+        c.append("OBSERVABLE_INCLUDE", [stim.target_rec(-2)], 0)
+        c.append("OBSERVABLE_INCLUDE", [stim.target_rec(-1)], 1)
+        flips = set()
+        for e in c.detector_error_model().flattened():
+            if e.type == "error":
+                flips |= {t.val for t in e.targets_copy() if t.is_logical_observable_id()}
+        if (q == m and flips) or (q == a and 1 in flips) or (q == b and 0 in flips):
+            out.append(f"{p} on {q} before {insts[i]} flips {sorted(flips)}")
+    return out
+
+
+def location_term(p10: float, p01: float, p11: float) -> float:
+    """Exact contribution of one independent stochastic noise location to y = log(<zx> / (<z><x>)).
+
+    p10, p01, p11: probabilities that it flips Z_A only, the target's X only, both. With a = p10 + p11 and
+    b = p01 + p11 the term is log(1 + 4c / ((1-2a)(1-2b))), c = p11 - a*b: the covariance of the two flips at
+    this location sets the sign. Zero when it cannot flip one of the outcomes (a = 0 or b = 0), negative when
+    it can flip either (a, b > 0) but never both. Independent locations add, so y_k > 0 needs a location with c > 0, or
+    noise outside the premise (non-Pauli, leakage, rates that vary between or inside shots).
+    """
+    a, b = p10 + p11, p01 + p11
+    if min(p10, p01, p11) < 0 or p10 + p01 >= 0.5 or a >= 0.5 or b >= 0.5:
+        raise ValueError(f"need non-negative probabilities with p10+p01, a, b < 1/2; got {p10}, {p01}, {p11}")
+    return math.log((1 - 2 * (p10 + p01)) / ((1 - 2 * a) * (1 - 2 * b)))
+
+
 # ---------------------------------------------------------------- per-shot data
 
 def bits_from_strings(strings: Sequence[str], n_clbits: int) -> np.ndarray:
@@ -1093,6 +1141,85 @@ def select_rounds(settings: Sequence[Setting], bits: Sequence[np.ndarray], round
     keep = set(rounds)
     pairs = [(s, b) for s, b in zip(settings, bits, strict=True) if s.variant not in WITNESSES or s.rounds in keep]
     return [s for s, _ in pairs], [b for _, b in pairs]
+
+
+SHAPE_MODELS = (("c + lam*k", ("c", "lam"), (0, 1)), ("c + beta*k^2", ("c", "beta"), (0, 2)),
+                ("c + lam*k + beta*k^2", ("c", "lam", "beta"), (0, 1, 2)))
+
+
+def _wls_poly(ks: Sequence[int], ys: Sequence[float], ses: Sequence[float], powers: Sequence[int]):
+    k = np.asarray(ks, float)
+    x = np.column_stack([k ** p for p in powers])
+    w = 1.0 / np.square(np.maximum(np.asarray(ses, float), 1e-9))
+    cov = np.linalg.inv(x.T @ (x * w[:, None]))
+    beta = cov @ x.T @ (w * np.asarray(ys, float))
+    r = np.asarray(ys, float) - x @ beta
+    return beta, np.sqrt(np.diag(cov)), float((w * r * r).sum()), len(k) - len(powers)
+
+
+def growth_shape(settings: Sequence[Setting], bits: Sequence[np.ndarray], variant: str, window: int = 4096,
+                 preps: Iterable[Sequence[int]] | None = None) -> Result:
+    """Exploratory, not part of any verdict: how y_k = -log(1 - cov/<zx>) grows with k.
+
+    k = 0 is the spam circuits (A and B prepared and read out, no round): the offset is still fitted, but this
+    point pins it. Under independent stochastic Pauli noise y_k = 0 for these witnesses (one_sided_faults,
+    location_term). A joint event in every round adds a straight line through 0. Error rates of A's and B's side
+    that change together add no linear term: ~ k^2 when the changes are small and frequent, while rare strong
+    bursts saturate and can look straight. Changes that outlast a shot also enter the covariance of z with the
+    next shot's x, whose slope is printed next to y's.
+    """
+    if variant not in ("mediated", "mediated-barrier", "mid-only"):
+        raise ValueError(f"{variant}: the growth check is for the witnesses whose target is B")
+    keep = {(s.sa, s.sb) for s in settings if s.variant == variant}  # k=0 with the variant's own preparations
+    if preps is not None:
+        keep &= {(int(sa), int(sb)) for sa, sb in preps}
+    by_k: dict[int, list] = {}
+    for s, arr in zip(settings, bits, strict=True):
+        if (s.sa, s.sb) not in keep:
+            continue
+        if s.variant == "spam":
+            by_k.setdefault(0, []).append(_zx(s, arr, "B"))
+        elif s.variant == variant:
+            by_k.setdefault(s.rounds, []).append(_zx(s, arr, "B"))
+    if 0 not in by_k or len(by_k) < 3:
+        raise ValueError(f"{variant}: need the spam circuits and at least two k >= 1")
+    lines = [f"Growth with k ({variant}; exploratory, not part of the verdict; k=0 = the spam circuits):"]
+    ks, ys, ses, lag_k, lag, lag_se = [], [], [], [], [], []
+    for k in sorted(by_k):
+        g = _stats(by_k[k], window)
+        if _decayed(g):
+            lines.append(f"  k={k}: <z x> = {g.zx:.3f}, the signal decayed; left out")
+            continue
+        lam = min(g.lam, 0.999)
+        ks.append(k)
+        ys.append(-math.log1p(-lam))
+        ses.append(g.lam_se / (1 - lam))
+        lines.append(f"  k={k}: y = {ys[-1]:+.5f} +- {ses[-1]:.5f}")
+        if k >= 1 and g.lag_se > 0:
+            lag_k.append(k)
+            lag.append(g.lag / g.zx)
+            lag_se.append(g.lag_se / g.zx)
+    metrics: dict = {"variant": variant, "window": window, "k": ks, "y": ys, "se": ses, "fits": {}}
+    for name, params, powers in SHAPE_MODELS:
+        if len(ks) <= len(powers):
+            continue
+        beta, err, chi2, dof = _wls_poly(ks, ys, ses, powers)
+        p = chi2_sf(chi2, dof)
+        metrics["fits"][name] = {"params": dict(zip(params, beta.tolist(), strict=True)),
+                                 "se": dict(zip(params, err.tolist(), strict=True)), "chi2": chi2, "dof": dof, "p": p}
+        shown = ", ".join(f"{n} = {v:+.5f} +- {e:.5f}" for n, v, e in zip(params, beta, err, strict=True))
+        lines.append(f"  {name:21s}: {shown}; chi2 {chi2:.2f} / {dof}, p {p:.3f}")
+    if not metrics["fits"]:
+        lines.append(f"  only k = {ks} left: too few points for a fit")
+    pos = [i for i, k in enumerate(ks) if k >= 1]
+    if len(pos) >= 2 and len(lag_k) >= 2:
+        fy = _wls([ks[i] for i in pos], [ys[i] for i in pos], [ses[i] for i in pos])
+        fl = _wls(lag_k, lag, lag_se)
+        metrics["slope_y"], metrics["slope_y_se"] = fy.slope, fy.slope_se
+        metrics["slope_next_shot"], metrics["slope_next_shot_se"] = fl.slope, fl.slope_se
+        lines.append(f"  next shot: slope of cov(z, next shot's x)/<zx> = {fl.slope:+.5f} +- {fl.slope_se:.5f}, "
+                     f"of y = {fy.slope:+.5f} +- {fy.slope_se:.5f} (k >= 1); drift that outlasts a shot enters both")
+    return Result(lines, metrics)
 
 
 def analyze_strings(settings: Sequence[Setting], strings: Sequence[Sequence[str]], triple: Sequence[int],
