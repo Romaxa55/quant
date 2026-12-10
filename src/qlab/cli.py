@@ -403,7 +403,7 @@ def parser() -> argparse.ArgumentParser:
                         "(B's last gate then runs before M is read); that one is the verdict's witness, the one "
                         "without the barrier a control, and the barrier check compares them; no direct gate")
     f.add_argument("--mid-only", action="store_true",
-                   help="needs --phase-robust-bell: the mediated witness with the barrier (the verdict's) and the same "
+                   help="needs --phase-robust-bell and A=|0> preparations (--preps 0+,0-): the mediated witness with the barrier (the verdict's) and the same "
                         "rounds with no CX, M measured only; the measurement-only line reads the latter, the gate "
                         "check compares the two; no direct gate")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),

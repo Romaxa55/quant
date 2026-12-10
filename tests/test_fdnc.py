@@ -952,9 +952,9 @@ def test_mid_only_plan_and_circuits():
     for variants in (("mid-only",), ("direct", "mid-only"), ("mediated", "mid-only")):
         with pytest.raises(ValueError, match="next to it"):
             F.plan((1, 2), variants=variants, preps=A0, phase_bell=True)
-    with pytest.raises(ValueError, match="A=|0>"):
+    with pytest.raises(ValueError, match=r"A=\|0>"):
         F.plan((1, 2), variants=("mediated-barrier", "mid-only"), phase_bell=True)  # all four preparations
-    with pytest.raises(ValueError, match="A=|0>"):
+    with pytest.raises(ValueError, match=r"A=\|0>"):
         X.fdnc(TRIPLE, [1, 2], phase_bell=True, mid_only=True)
     with pytest.raises(ValueError, match="needs --phase-robust-bell"):
         X.fdnc(TRIPLE, [1, 2], preps=A0, mid_only=True)
