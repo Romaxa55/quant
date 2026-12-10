@@ -163,16 +163,21 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
 
 def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
-         mid_barrier: bool = False) -> Experiment:
+         mid_barrier: bool = False, mid_only: bool = False) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
+    mid_only: the mediated witness with the barrier and the same rounds with no CX (M measured only), no direct gate.
     """
     triple = F.check_triple(triple)
-    if mid_barrier and not phase_bell:
-        raise ValueError("--mid-barrier needs --phase-robust-bell: only those Bell circuits have the same barrier")
+    if mid_barrier and mid_only:
+        raise ValueError("--mid-barrier and --mid-only are different runs: pick one")
+    for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only")):
+        if on and not phase_bell:
+            raise ValueError(f"{flag} needs --phase-robust-bell: only those Bell circuits have the same barrier")
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
-    variants = ("mediated", "mediated-barrier") if mid_barrier else F.VARIANTS
+    variants = (("mediated", "mediated-barrier") if mid_barrier else ("mediated-barrier", "mid-only") if mid_only
+                else F.VARIANTS)
     settings = F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell)
     extra = {}
     if tuple(preps) != F.SIGNS:
@@ -182,7 +187,11 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     if mid_barrier:
         extra["witness"] = ("mediated-barrier (the verdict's) and mediated without the barrier (a control); "
                             "no direct gate")
+    if mid_only:
+        extra["witness"] = ("mediated-barrier (the verdict's) and mid-only: the same rounds with no CX, M measured "
+                            "only (the measurement-only reading and the gate check); no direct gate")
     title = ("mediated CNOT with and without a barrier before M's measurement" if mid_barrier
+             else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only
              else "mediated vs direct CNOT")
 
     def analyze(ex: Execution) -> Report:

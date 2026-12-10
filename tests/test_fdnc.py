@@ -910,3 +910,168 @@ def test_barrier_check_variance_follows_drift_inside_a_circuit():
     assert row["asymmetry"]["mediated"][1] == pytest.approx(math.sqrt(v_nb), rel=2e-3)
     e = row["extra_flips"]["mediated -"][1]
     assert e == pytest.approx(math.sqrt(windowed + binom["spam", 1]), rel=2e-3)
+
+
+MID_ONLY_PLAN = F.plan((1, 2, 4), variants=("mediated-barrier", "mid-only"), preps=A0, phase_bell=True)
+
+
+def _drop_gates(ops):
+    """The witness without its CX and the simulation-only joint term, consecutive barriers merged into one."""
+    out = []
+    for op in ops:
+        if op[0] in ("cx", "joint") or (op[0] == "barrier" and out and out[-1] == op):
+            continue
+        out.append(op)
+    return out
+
+
+def test_mid_only_plan_and_circuits():
+    a, m, b = TRIPLE
+    sets = F.plan((1, 2, 4, 8), variants=("mediated-barrier", "mid-only"), preps=A0, phase_bell=True)
+    kinds = [s.variant for s in sets]
+    assert kinds.count("spam") == 2 and kinds.count("mediated-barrier") == 8 and kinds.count("mid-only") == 8
+    assert kinds.count("bellp-mediated") == 5 and len(sets) == 23 and not any("direct" in k for k in kinds)
+    assert all(F.setting_from_name(s.name) == s for s in sets) and len({s.name for s in sets}) == 23
+    s = F.Setting("mid-only", 2, 0, 1)
+    assert s.name == "fdnc-mid-only-k2-0-" and F.setting_from_name("fdnc-mid-only-k8-0+") == F.Setting("mid-only", 8)
+    assert not s.mediated and s.mid_measured and s.n_mid == 2 and s.n_clbits == 4
+    for k, sa, sb in itertools.product((1, 2, 4, 8), (0, 1), (0, 1)):
+        ops = F.build_ops(F.Setting("mid-only", k, sa, sb), TRIPLE)
+        assert not any(op[0] == "cx" for op in ops) and [op for op in ops if op[0] == "mid"] == [
+            ("mid", m, i) for i in range(k)]
+        # the same circuit as the barrier witness, minus its gates: same preparation, barriers and measurements
+        assert ops == _drop_gates(F.build_ops(F.Setting("mediated-barrier", k, sa, sb), TRIPLE))
+        assert ops[-2:] == [("mz", a, k), ("mx", b, k + 1)]
+    with pytest.raises(ValueError, match="next to one"):
+        F.plan((1, 2), variants=("mid-only",), bell=False)
+    with pytest.raises(ValueError, match="next to one"):
+        F.plan((1, 2), variants=("direct", "mid-only"))
+    with pytest.raises(ValueError, match="needs --phase-robust-bell"):
+        X.fdnc(TRIPLE, [1, 2], mid_only=True)
+    with pytest.raises(ValueError, match="pick one"):
+        X.fdnc(TRIPLE, [1, 2], phase_bell=True, mid_barrier=True, mid_only=True)
+    exp = X.fdnc(TRIPLE, [1, 2, 4, 8], preps=A0, phase_bell=True, mid_only=True)
+    assert exp.meta["settings"] == [s.name for s in sets] and "mid-only" in exp.meta["witness"]
+
+
+@pytest.mark.parametrize("k", [1, 2, 4])
+def test_no_single_fault_flips_both_outcomes_without_gates(k):
+    a, m, b = TRIPLE
+    for sa, sb in itertools.product((0, 1), repeat=2):
+        assert F.both_flip_mechanisms(F.Setting("mid-only", k, sa, sb), TRIPLE, crosstalk=[(a, m), (m, b)]) == []
+    assert F.both_flip_mechanisms(F.Setting("mid-only", k), TRIPLE, crosstalk=[(a, b)])
+
+
+def test_mid_only_on_ideal_simulator():
+    exp = X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True, mid_only=True)
+    ex = make_target("ideal", seed=3).run(exp.circuits, 1_500, memory=True, transpile_options=exp.transpile)
+    report = exp.analyze(ex)
+    assert report.metrics["bellp-mediated"]["entangled"] and "bellp-direct" not in report.metrics
+    for name in ("mediated-barrier", "mid-only"):
+        for g in report.metrics[name]["groups"].values():
+            assert g["z"] == 1 and g["x"] == 1
+    assert report.metrics["mid_only_check"]["outcome"] == "not detected"
+    assert report.metrics["gate_check"]["outcome"] == "not resolved"
+
+
+def _joint_flips(sets, bits, variant, p_round, seed):
+    """Flip Z_A and X_B together in every witness cell of one variant, 1-(1-p)^k of the shots: a correlated event."""
+    rng = np.random.default_rng(seed)
+    out = [arr.copy() for arr in bits]
+    for i, s in enumerate(sets):
+        if s.variant == variant:
+            hit = rng.random(len(out[i])) < 1 - (1 - p_round) ** s.rounds
+            out[i][hit, s.n_mid] ^= True
+            out[i][hit, s.n_mid + 1] ^= True
+    return out
+
+
+def test_mid_only_run_on_the_noise_model():
+    sets = MID_ONLY_PLAN
+    base = F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11)
+    res = F.analyze(sets, base, TRIPLE)
+    assert res.metrics["verdict_witness"] == "mediated-barrier" and res.metrics["bellp-mediated"]["entangled"]
+    assert any(line.startswith("Not detected") and "lam(mediated-barrier) <" in line for line in res.lines)
+    assert "barrier_check" not in res.metrics and not any("direct" in line.split()[:1] for line in res.lines)
+    mo = res.metrics["mid_only_check"]
+    assert mo["outcome"] == "not detected" and not mo["flags"]
+    assert mo["lam_upper95"] == pytest.approx(max(res.metrics["mid-only"]["lam"], 0)
+                                              + F.Z95_ONE * res.metrics["mid-only"]["lam_se"])
+    assert any(line.startswith("Measurement only (M measured every round, no CX): not detected") for line in res.lines)
+    gate = res.metrics["gate_check"]
+    med, mid = res.metrics["mediated-barrier"], res.metrics["mid-only"]
+    assert gate["outcome"] == "not resolved" and gate["diff"] == pytest.approx(med["lam"] - mid["lam"])
+    assert gate["diff_se"] == pytest.approx(math.hypot(med["lam_se"], mid["lam_se"]))
+    assert gate["lower95"] <= 0 <= gate["upper95"]
+
+    # a correlated event in the witness only: the verdict sees it, measurement alone does not, the gate adds it
+    res = F.analyze(sets, _joint_flips(sets, base, "mediated-barrier", 0.003, seed=4), TRIPLE)
+    assert any(line.startswith("EXCESS") for line in res.lines)
+    assert res.metrics["mid_only_check"]["outcome"] == "not detected"
+    assert res.metrics["gate_check"]["outcome"] == "gate adds" and res.metrics["gate_check"]["lower95"] > 0
+    assert "  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%)" in res.lines
+
+    # the same event in both: it needs no gate
+    both = _joint_flips(sets, _joint_flips(sets, base, "mediated-barrier", 0.003, seed=4), "mid-only", 0.003, seed=5)
+    res = F.analyze(sets, both, TRIPLE)
+    assert res.metrics["mid_only_check"]["outcome"] == "excess" and res.metrics["mid_only_check"]["lam_sigma"] >= 5
+    assert any(line.startswith("Measurement only (M measured every round, no CX): EXCESS") for line in res.lines)
+    assert res.metrics["gate_check"]["outcome"] == "not resolved"
+
+    # only without the gates: unexpected, and said so
+    res = F.analyze(sets, _joint_flips(sets, base, "mid-only", 0.003, seed=5), TRIPLE)
+    assert res.metrics["gate_check"]["outcome"] == "measurement alone more"
+    assert any(line.startswith("Not detected") for line in res.lines)
+
+
+def test_flagged_mid_only_blocks_its_reading_and_the_gate_check_not_the_verdict():
+    sets = MID_ONLY_PLAN
+    bits = _extra_b_flips(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11), "mid-only", 0.01, seed=3,
+                          both=True)  # correlated, only for B=|->
+    res = F.analyze(sets, bits, TRIPLE)
+    assert not res.metrics["flags"] and any(line.startswith("Not detected") for line in res.lines)
+    mo = res.metrics["mid_only_check"]
+    assert mo["outcome"] == "no reading" and any("differs between preparations" in f for f in mo["flags"])
+    assert any(line.startswith("Measurement only (M measured every round, no CX), NO READING: mid-only: lam differs")
+               for line in res.lines)
+    assert res.metrics["gate_check"] == {"outcome": "not applicable", "why": "mid-only is flagged"}
+    assert "Gate check -> not applicable: mid-only is flagged" in res.lines
+
+    # a flagged verdict blocks the gate check too, the measurement-only line still reads
+    bits = _extra_b_flips(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 60_000, seed=11), "mediated-barrier", 0.01,
+                          seed=3, both=True)
+    res = F.analyze(sets, bits, TRIPLE)
+    assert res.metrics["flags"] and any(line.startswith("NO VERDICT") for line in res.lines)
+    assert res.metrics["mid_only_check"]["outcome"] == "not detected"
+    assert res.metrics["gate_check"] == {"outcome": "not applicable", "why": "the verdict is flagged"}
+
+    # no usable mid-only fit at all
+    bits = [arr.copy() for arr in F.simulate(sets, TRIPLE, TUNA_LIKE, 8_000, seed=2)]
+    rng = np.random.default_rng(0)
+    for i, s in enumerate(sets):
+        if s.variant == "mid-only":
+            bits[i][:, s.n_mid + 1] = rng.random(len(bits[i])) < 0.5
+    res = F.analyze(sets, bits, TRIPLE)
+    assert "mid-only" not in res.metrics and res.metrics["mid_only_check"]["outcome"] == "not applicable"
+    assert any(line.startswith("Measurement only (M measured every round, no CX) -> not applicable: no usable fit")
+               for line in res.lines)
+    assert res.metrics["gate_check"] == {"outcome": "not applicable", "why": "no fit of mid-only"}
+
+
+def test_mid_only_on_the_command_line(capsys):
+    from qlab import cli
+
+    base = ["fdnc", "--triple", "0,1,3", "--rounds", "1,2", "--preps", "0+,0-", "--mid-only", "--stim"]
+    assert cli.main(base + ["-s", "4000"]) == 2
+    assert "--mid-only needs --phase-robust-bell" in capsys.readouterr().err
+    assert cli.main(base + ["--mid-barrier", "--phase-robust-bell", "-s", "4000"]) == 2
+    assert "pick one" in capsys.readouterr().err
+    assert cli.main(base + ["--phase-robust-bell", "-s", "20000", "--seed", "4"]) == 0
+    out = capsys.readouterr().out
+    assert "[15 circuits x 20000 shots, simulator]" in out and "mid-only M measured, no CX" in out
+    assert "Measurement only (M measured every round, no CX)" in out and "Gate check: lam(mediated-barrier)" in out
+    saved = RUNS / "20261209-195956-fdnc_4-2-5-qi_Tuna-9.json"
+    assert cli.main(["fdnc", "--from-run", str(saved), "--mid-only"]) == 2
+    assert "needs --phase-robust-bell" in capsys.readouterr().err
+    assert cli.main(["fdnc", "--from-run", str(saved), "--mid-only", "--phase-robust-bell"]) == 2
+    assert "choose the circuits of a new run" in capsys.readouterr().err
