@@ -365,8 +365,9 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
             return 2
         lines, _ = W.analyze_controls(data["counts"])
     elif data["experiment"] == "whisper-pair":
-        if meta.get("circuits") != [qc.name for qc in W.pair_plan()]:
-            print(f"error: {path.name} was built with other circuits or another order than this code", file=sys.stderr)
+        read = {kind: {f"q{r}": a for r, a in angles.items()} for kind, angles in W.PAIR_SETS.items()}
+        if meta.get("circuits") != [qc.name for qc in W.pair_plan()] or meta.get("read_deg") != read:
+            print(f"error: {path.name} was built with other circuits, order or angles than this code", file=sys.stderr)
             return 2
         lines, _ = W.analyze_pair(data["counts"])
     elif data["experiment"].startswith("whisper-beacon-"):
@@ -542,7 +543,7 @@ def parser() -> argparse.ArgumentParser:
     wh.add_argument("--controls", action="store_true",
                     help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
     wh.add_argument("--pair", action="store_true",
-                    help="step 3b: does measuring q3 turn q6 more than measuring q5 does (64 circuits, batches of 4)")
+                    help="step 3b: does measuring q3 leave q6 elsewhere than measuring q5 does (192 circuits, batches of 4)")
     wh.add_argument("--beacon", choices=W.BEACON_KINDS,
                     help="step 4: listen before the time --at, send that time at that time, listen after; "
                          "needs --at and --decoder (near vs none)")

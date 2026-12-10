@@ -443,15 +443,22 @@ def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]
     return lines, metrics
 
 
-# ---------------------------------------------------------------- step 3b: does q3 turn q6 more than q5 does?
+# ---------------------------------------------------------------- step 3b: does q3 turn q6 differently from q5?
 
-PAIR_READ = {1: -140.3, 6: 49.3}  # perpendicular to the receivers' vectors after a mid-circuit measurement (both cals)
-PAIR_LENGTH = {1: 0.94, 6: 0.86}  # the receivers' vector lengths after a mid-circuit measurement (both cals), for degrees
-PAIR_BATCHES = 16  # batches of 4: near far far near, then far near near far, alternating
-PAIR_PREDICT = 0.0155  # q6 in HELLO, within batches: -0.0153 +- 0.0040 read at -121.8 deg (sensitivity sin 80.8 deg);
-#                        read across the vector (sin 90 deg) the same turn gives +0.0155, about +2 deg at length 0.86
-PAIR_MIN = PAIR_PREDICT / 3  # a confirmed or opposite difference must also be at least a third of the prediction
+PAIR_SETS = {
+    "across": {1: -140.3, 6: 49.3},  # across the receivers' vectors after a mid-circuit measurement: only the turn
+    "hello": {1: 24.4, 6: -97.5},  # HELLO's decoder angles: a straight repeat of HELLO, turn and length together
+}
+PAIR_LENGTH = {1: 0.94, 6: 0.86}  # the receivers' vector lengths after a mid-circuit measurement (both cals)
+PAIR_VECTOR = {1: 129.4, 6: -41.2}  # their directions (mean of both cals), for the readout-alignment guard
+PAIR_BATCHES = 48  # batches of 4 (q3 q5 q5 q3 / q5 q3 q3 q5 alternating); every third batch reads at HELLO's angles
+PAIR_PREDICT = {"across": 0.0184, "hello": -0.0153}  # q6, from HELLO (-0.0153 at -97.5 deg; across: / sin 56.3 deg)
 PAIR_SIGMA = 5.0
+PAIR_ALIGN_DEG = 20.0  # across: if q6's vector is further than this from the expected direction, the verdict is unclear
+
+
+def pair_set(b: int) -> str:
+    return "hello" if b % 3 == 2 else "across"
 
 
 def pair_plan() -> list[QuantumCircuit]:
@@ -459,8 +466,9 @@ def pair_plan() -> list[QuantumCircuit]:
     out = []
     for b in range(PAIR_BATCHES):
         order = (NEAR, FAR, FAR, NEAR) if b % 2 == 0 else (FAR, NEAR, NEAR, FAR)
+        kind = pair_set(b)
         for k, sender in enumerate(order):
-            out.append(circuit(sender, PAIR_READ, f"whisper-pair-{b:02d}-{k}-q{sender}"))
+            out.append(circuit(sender, PAIR_SETS[kind], f"whisper-pair-{b:02d}-{k}-q{sender}-{kind}"))
     return out
 
 
@@ -469,47 +477,71 @@ def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
     plan = pair_plan()
     if len(counts) != len(plan):
         raise ValueError(f"expected {len(plan)} circuits, got {len(counts)}")
-    senders = [int(qc.name.rsplit("-q", 1)[1]) for qc in plan]
+    senders = [int(qc.name.split("-q")[1].split("-")[0]) for qc in plan]
     width = 1 + len(RECEIVERS)
     lines = [f"Does measuring q3 (q6's neighbour) turn q6 differently from measuring q5 (next to neither)? "
-             f"{PAIR_BATCHES} batches of 4, q3 and q5 in ABBA order; receivers read across their vectors "
-             f"(q1 at {PAIR_READ[1]} deg, q6 at {PAIR_READ[6]} deg), P(0) rises when q3 turns them further "
-             f"counter-clockwise than q5"]
+             f"{PAIR_BATCHES} batches of 4, q3 and q5 alternating ABBA/BAAB (the server may run a batch in any order); "
+             f"'across' reads the receivers across their vectors (only a turn shows; P(0) rises when q3 leaves q6 "
+             f"further counter-clockwise than q5 does), 'hello' repeats HELLO's angles"]
     metrics: dict = {}
-    for i, r in enumerate(RECEIVERS):
-        diffs, shot_var = [], 0.0
-        for b in range(PAIR_BATCHES):
-            group: dict[int, list[float]] = {NEAR: [], FAR: []}
-            var = 0.0
-            for k in range(4):
-                c = counts[4 * b + k]
-                n = sum(c.values())
-                p0 = sum(v for key, v in c.items() if _bitk(key, 1 + i, width) == 0) / n
-                group[senders[4 * b + k]].append(p0)
-                var += p0 * (1 - p0) / n / 4
-            diffs.append(sum(group[NEAR]) / 2 - sum(group[FAR]) / 2)
-            shot_var += var
-        d = sum(diffs) / len(diffs)
-        spread = math.sqrt(sum((x - d) ** 2 for x in diffs) / (len(diffs) - 1) / len(diffs))
-        shot = math.sqrt(shot_var) / len(diffs)
-        se = max(spread, shot)
-        t = d / se
-        deg = math.degrees(math.asin(max(-1.0, min(1.0, 2 * d / PAIR_LENGTH[r]))))
-        if r == 6:
-            if t >= PAIR_SIGMA and d >= PAIR_MIN:
-                verdict = "CONFIRMED: q3 turns q6 further than q5 does"
-            elif t <= -PAIR_SIGMA and d <= -PAIR_MIN:
-                verdict = "OPPOSITE: q5 turns q6 further than q3 does (not the prediction, but a pair-specific effect)"
-            elif (PAIR_PREDICT - d) / se >= PAIR_SIGMA:
-                verdict = f"NOT confirmed: the predicted +{PAIR_PREDICT} is excluded; q3 and q5 turn q6 alike"
+    for kind in PAIR_SETS:
+        batches = [b for b in range(PAIR_BATCHES) if pair_set(b) == kind]
+        for i, r in enumerate(RECEIVERS):
+            diffs, shot_var, p_all = [], 0.0, []
+            for b in batches:
+                group: dict[int, list[float]] = {NEAR: [], FAR: []}
+                var = 0.0
+                for k in range(4):
+                    c = counts[4 * b + k]
+                    n = sum(c.values())
+                    p0 = sum(v for key, v in c.items() if _bitk(key, 1 + i, width) == 0) / n
+                    group[senders[4 * b + k]].append(p0)
+                    p_all.append(p0)
+                    var += p0 * (1 - p0) / n / 4
+                diffs.append(sum(group[NEAR]) / 2 - sum(group[FAR]) / 2)
+                shot_var += var
+            d = sum(diffs) / len(diffs)
+            spread = math.sqrt(sum((x - d) ** 2 for x in diffs) / (len(diffs) - 1) / len(diffs))
+            shot = math.sqrt(shot_var) / len(diffs)
+            se = max(spread, shot)
+            t = d / se
+            pbar = sum(p_all) / len(p_all)
+            off = math.degrees(math.asin(max(-1.0, min(1.0, (2 * pbar - 1) / PAIR_LENGTH[r]))))
+            note = ""
+            if kind == "across":
+                deg = math.degrees(math.asin(max(-1.0, min(1.0, 2 * d / PAIR_LENGTH[r]))))
+                note = f", about {deg:+.1f} deg; mean P(0) {pbar:.3f}: vector {off:+.1f} deg off the expected"
+            if r != 6:
+                verdict = "descriptive (the calibrations: q3 and q5 turn q1 alike to about 0.6 deg, d about -0.004)"
+            elif kind == "across":
+                pred = PAIR_PREDICT["across"]
+                if abs(off) > PAIR_ALIGN_DEG:
+                    verdict = "unclear: q6's vector is not where the reading expects it, a length difference can leak in"
+                elif t >= PAIR_SIGMA:
+                    verdict = ("CONFIRMED: q3 leaves q6 further counter-clockwise than q5 does (turns it less "
+                               "clockwise)")
+                elif t <= -PAIR_SIGMA:
+                    verdict = "OPPOSITE: q5 leaves q6 further counter-clockwise than q3 does (a pair effect all the same)"
+                elif (pred - d) / se >= PAIR_SIGMA:
+                    verdict = (f"the turn predicted from HELLO (+{pred}) is excluded; HELLO's difference was drift or "
+                               "a length difference, which this reading cannot see")
+                else:
+                    verdict = "unclear: neither shown nor excluded"
             else:
-                verdict = "unclear: neither confirmed nor excluded"
-        else:
-            verdict = "descriptive (the calibrations say q3 and q5 turn q1 alike to about 0.6 deg)"
-        lines.append(f"  q{r}: P(0) after q3 minus after q5 {d:+.4f} +- {se:.4f} ({t:+.1f} errors; batch spread "
-                     f"+- {spread:.4f}, shot noise alone +- {shot:.4f}), about {deg:+.1f} deg: {verdict}")
-        metrics[f"q{r}"] = {"diff": d, "se": se, "spread_se": spread, "shot_se": shot, "sigma": t, "deg": deg,
-                            "batches": diffs}
+                pred = PAIR_PREDICT["hello"]
+                if t <= -PAIR_SIGMA:
+                    verdict = "REPLICATED: HELLO's difference between q3 and q5 is real"
+                elif t >= PAIR_SIGMA:
+                    verdict = "OPPOSITE to HELLO: a difference, but of the other sign"
+                elif (d - pred) / se >= PAIR_SIGMA:
+                    verdict = f"NOT replicated: HELLO's {pred} is excluded, it was drift"
+                else:
+                    verdict = "unclear: neither replicated nor excluded"
+            lines.append(f"  {kind} q{r}: P(0) after q3 minus after q5 {d:+.4f} +- {se:.4f} ({t:+.1f} errors over "
+                         f"{len(diffs)} batches; batch spread +- {spread:.4f}, shot noise alone +- {shot:.4f}){note}: "
+                         f"{verdict}")
+            metrics[f"{kind}-q{r}"] = {"diff": d, "se": se, "spread_se": spread, "shot_se": shot, "sigma": t,
+                                       "mean_p0": pbar, "vector_off_deg": off, "batches": diffs}
     return lines, metrics
 
 

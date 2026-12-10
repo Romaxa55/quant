@@ -293,11 +293,15 @@ def whisper_controls() -> Experiment:
 
 
 def whisper_pair() -> Experiment:
-    """Step 3b of whisper: does measuring q3 turn q6 more than measuring q5 does (HELLO's open +2.4 deg)?"""
+    """Step 3b of whisper: does measuring q3 leave q6 elsewhere than measuring q5 does (HELLO's open -3.8 sigma)?"""
     circuits = W.pair_plan()
 
     def analyze(ex: Execution) -> Report:
         lines, metrics = W.analyze_pair([r.counts for r in ex.results])
+        if ex.is_hardware and len(ex.job_ids) != W.PAIR_BATCHES:
+            lines.append(f"warning: {len(ex.job_ids)} batches instead of {W.PAIR_BATCHES}: the ABBA groups may be "
+                         "split between batches; the verdicts are unclear until the grouping is checked")
+            metrics["batch_warning"] = len(ex.job_ids)
         return Report("Whisper, step 3b: q6 and its neighbour", lines, metrics)
 
     return Experiment("whisper-pair", circuits, analyze, shots=8192, memory=True, save_shots=True,
@@ -306,7 +310,8 @@ def whisper_pair() -> Experiment:
                                  "routing_method": "none"},
                       meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},
                             "circuits": [qc.name for qc in circuits],
-                            "read_deg": {f"q{r}": a for r, a in W.PAIR_READ.items()},
+                            "read_deg": {kind: {f"q{r}": a for r, a in angles.items()}
+                                         for kind, angles in W.PAIR_SETS.items()},
                             "counts_format": "classical bit 0 = the sender's mid-circuit outcome (q3 or q5, see the "
                                              "circuit name), bits 1, 2 = receivers q1, q6"})
 
