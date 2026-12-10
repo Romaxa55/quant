@@ -14,6 +14,7 @@ from pathlib import Path
 from qlab import experiments as X
 from qlab import fdnc as F
 from qlab import phone as P
+from qlab import whisper as W
 from qlab.backends import (
     Execution,
     RunResult,
@@ -54,6 +55,10 @@ def _build(args) -> X.Experiment:
             return X.qrng(args.bytes, args.qubits)
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
+        case "whisper":
+            if args.decoder and not args.message:
+                raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
+            return X.whisper(args.message, _decoder(args.decoder) if args.decoder else None)
         case "fdnc":
             if args.copies is not None and not args.twirl:
                 raise ValueError("--copies goes with --twirl")
@@ -144,7 +149,11 @@ def cmd_experiment(args) -> int:
     if getattr(args, "stim", False):
         return _fdnc_stim(args, exp, shots)
     if getattr(args, "from_run", None):
-        return _phone_from_run(args, exp) if args.experiment == "phone" else _fdnc_from_run(args)
+        if args.experiment == "phone":
+            return _phone_from_run(args, exp)
+        if args.experiment == "whisper":
+            return _whisper_from_run(args, exp)
+        return _fdnc_from_run(args)
     if args.draw:
         for qc in exp.circuits:
             print(f"--- {qc.name}")
@@ -165,9 +174,9 @@ def cmd_experiment(args) -> int:
         else:
             min_q = max(qc.num_qubits for qc in exp.circuits)
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
-            # QI emulators return each qubit's last measurement instead of the classical bits: fdnc and phone read
-            # mid-circuit outcomes or roles mapped to other bits, so both would come out wrong there.
-            if ("triple" in exp.meta or "layout" in exp.meta) and args.target.startswith("qi:") \
+            # QI emulators return each qubit's last measurement instead of the classical bits: fdnc, phone and whisper
+            # read mid-circuit outcomes or roles mapped to other bits, so all three would come out wrong there.
+            if ("triple" in exp.meta or "layout" in exp.meta or "whisper" in exp.meta) and args.target.startswith("qi:") \
                     and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
                                   "classical bits; run " + exp.name.split("_")[0] + " on a QI QPU or ideal"
@@ -175,6 +184,9 @@ def cmd_experiment(args) -> int:
             if "layout" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 P.check_layout(list(exp.meta["layout"].values()), cmap.get_edges() if cmap is not None else None)
+            if "whisper" in exp.meta:
+                cmap = getattr(target.backend, "coupling_map", None)
+                W.check_layout(cmap.get_edges() if cmap is not None else None)
             if "triple" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 F.check_triple(exp.meta["triple"], cmap.get_edges() if cmap is not None else None)
@@ -288,6 +300,44 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     if data["meta"].get("layout"):
         print("Layout: " + ", ".join(f"{r}=q{q}" for r, q in data["meta"]["layout"].items()))
     _, lines, _ = P.analyze_counts(data["counts"], data["meta"].get("phases", P.PHASES))
+    print("\n".join(lines))
+    return 0
+
+
+def _decoder(text: str) -> dict[int, float]:
+    """'1:120.5,6:-31' -> {1: 120.5, 6: -31.0}: decoder angle in degrees per receiver qubit."""
+    out = {}
+    for part in text.split(","):
+        q, _, a = part.partition(":")
+        if not a:
+            raise ValueError(f"--decoder {text!r}: expected qubit:degrees pairs, e.g. 1:120.5,6:-31")
+        out[int(q)] = float(a)
+    return out
+
+
+def _whisper_from_run(args, exp: X.Experiment) -> int:
+    """Re-analyse a saved whisper run (calibration or message) from its counts and shots: no network."""
+    path = Path(args.from_run)
+    try:
+        data = json.loads(path.read_text())
+        meta = data.get("meta", {})
+        if data.get("experiment") not in ("whisper", "whisper-cal") or "whisper" not in meta:
+            raise ValueError(f"{path.name} is not a whisper run")
+        if len(data["counts"]) != len(meta.get("circuits", [])):
+            raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(meta.get('circuits', []))} circuits")
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if data.get("note"):
+        print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
+    print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
+    if data["experiment"] == "whisper-cal":
+        lines, _ = W.analyze_calibration(data["counts"])
+    else:
+        shots = None
+        if data.get("shots") and all("bits_b64" in s for s in data["shots"]):
+            shots = [["".join(str(int(b)) for b in row[::-1]) for row in F.unpack(s)] for s in data["shots"]]
+        lines, _ = W.analyze_message(data["counts"], meta["bits"], shots)
     print("\n".join(lines))
     return 0
 
@@ -441,6 +491,12 @@ def parser() -> argparse.ArgumentParser:
     ph.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
     ph.add_argument("--from-run", help="re-analyse a saved runs/*.json from its counts instead of running anything")
+    wh = sub.add_parser("whisper", parents=[common],
+                        help="a message to qubits nobody touches, carried by measurement crosstalk (no --message: "
+                             "the calibration)")
+    wh.add_argument("--message", help="ASCII text to send, one circuit per bit; needs --decoder")
+    wh.add_argument("--decoder", help="decoder angle per receiver from the calibration, e.g. 1:120.5,6:-31")
+    wh.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f = sub.add_parser("fdnc", parents=[common],
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")
     f.add_argument("--triple", default="0,1,3", help="A,M,B physical qubits: A-M, M-B coupled, A-B not (default 0,1,3)")
