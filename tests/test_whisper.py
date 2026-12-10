@@ -178,11 +178,12 @@ def test_controls_on_an_ideal_chip_nothing_gets_through_and_the_map_is_flat():
     lines, m = W.analyze_controls(_controls_counts())
     assert all(abs(v["turn_deg"]) < 5 * v["turn_se"] for v in m["map"].values())
     assert m["specific"] == []
-    assert all(v["sigma"] <= 5 for v in m["past"].values())
+    assert all(v["norm"] <= W.PAST_NORM for v in m["past"].values())
     assert all(m["bell"][b]["sigma"] <= 5 for b in "xyz")
     assert all(abs(m["bell"][b]["bit1"]) < 0.05 for b in "xyz")  # half of a Bell pair: no direction at all
     assert m["bell"]["agree_with_q3"] == pytest.approx(1, abs=1e-9) and m["bell"]["helper_zero"] == pytest.approx(1)
-    assert sum("NOT seen" in line for line in lines) == 2
+    assert sum("NOT seen" in line for line in lines) == 1  # the past rule judges q1; q6 is descriptive
+    assert any(line.startswith("  q6:") and "descriptive" in line for line in lines)
     assert m["drifting"] == []
 
 
@@ -198,16 +199,28 @@ def test_controls_circuits_keep_their_order_on_the_device_model():
     exp = X.whisper_controls()
     pm = generate_preset_pass_manager(backend=model, seed_transpiler=7, **exp.transpile)
     isa = dict(zip([qc.name for qc in exp.circuits], pm.run(exp.circuits), strict=True))
-    past = isa["whisper-past-q3-x"]
+    past = isa["whisper-past-q3-x-1"]
     order = [(i.operation.name, past.find_bit(i.qubits[0]).index) for i in past.data if i.operation.name == "measure"]
     assert order[-1] == ("measure", W.NEAR) and {q for _, q in order[:-1]} == set(W.RECEIVERS)
     bell = isa["whisper-bell-1-z"]
     assert sum(i.operation.name == "cz" for i in bell.data) == 3
-    assert len(exp.circuits) == 32
+    assert len(exp.circuits) == 36 and exp.max_batch == 4
     names = [qc.name for qc in exp.circuits]
-    assert names[:4] == ["whisper-past-none-x", "whisper-past-q3-x", "whisper-past-none-y", "whisper-past-q3-y"]
-    assert names[4:6] == ["whisper-map-none-x-start", "whisper-map-none-y-start"]
+    assert len(set(names)) == len(names)
+    assert names[:4] == ["whisper-past-none-x-1", "whisper-past-q3-x-1", "whisper-past-q3-x-2", "whisper-past-none-x-2"]
+    assert names[8:10] == ["whisper-map-none-x-start", "whisper-map-none-y-start"]
     assert names[-8:-6] == ["whisper-map-none-x-end", "whisper-map-none-y-end"]
+    pairs = [(names[k], names[k + 1]) for k in range(8, len(names), 2)]
+    assert all(k // 4 == (k + 1) // 4 for k in range(8, len(names), 2)), pairs  # each compared pair in one batch
+    m = isa["whisper-map-q3-y"]
+    ops = [i.operation.name for i in m.data]
+    last_bar = max(k for k, o in enumerate(ops) if o == "barrier")
+    assert all(o == "measure" for o in ops[last_bar + 1:]) and ops.count("measure") == 9
+
+
+def test_circular_median_keeps_a_cluster_across_180():
+    med, spread = W._circ_median([165, 170, 175, 178, -179, -176, -172, -170])
+    assert abs(W._wrap(med - 177)) < 4 and spread < 30
 
 
 def test_the_map_removes_a_slow_drift_and_does_not_judge_a_qubit_that_drifts_too_much():

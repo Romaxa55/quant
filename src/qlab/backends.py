@@ -86,8 +86,10 @@ class BackendTarget:
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
             tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
-            transpile_options: dict | None = None, earlier_batches: Sequence[str] = ()) -> Execution:
-        """earlier_batches: batches of an earlier invocation being resumed; error hints list them too."""
+            transpile_options: dict | None = None, earlier_batches: Sequence[str] = (),
+            max_batch: int | None = None) -> Execution:
+        """earlier_batches: batches of an earlier invocation being resumed; error hints list them too.
+        max_batch: at most this many circuits per batch (an experiment that keeps compared circuits together)."""
         if memory and not self.supports_memory:
             raise TargetError(f"{self.spec}: backend does not return per-shot data")
         max_shots = getattr(self.backend, "max_shots", None)
@@ -95,6 +97,8 @@ class BackendTarget:
             shots = min(shots, max_shots)
         isa = _transpile(circuits, self.backend, transpile_options)
         chunk = self.max_circuits or getattr(self.backend, "max_circuits", None) or len(isa)
+        if max_batch:
+            chunk = min(chunk, max_batch)
 
         run_opts: dict = {"shots": shots, "memory": memory}
         if self.seed is not None and not self.is_hardware:

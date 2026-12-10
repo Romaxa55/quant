@@ -225,12 +225,23 @@ BELL_HELPER, BELL_FAR_END = 1, 0  # q3 -- q1 -- q0: q3 and q0 are not coupled
 PAST_SENDERS = {"none": None, "q3": NEAR}
 BASES3 = {"x": 0.0, "y": 90.0, "z": None}
 CONTROL_SIGMA = 5.0
+PAST_NORM = 5.36  # two components: sqrt((dx/sx)^2 + (dy/sy)^2) above this is as rare as one component above 5 sigma
+CONTROLS_BATCH = 4  # batches of 4 circuits: every compared pair (x/y, bit 0/1, ABBA) stays inside one batch
 SPECIFIC_DEG = 15.0  # a pair is specific if its turn is off the receiver's median by more than this and CONTROL_SIGMA
 DRIFT_DEG = 7.5  # receivers whose reference drifts more than this over the map are not judged
 
 
 def _wrap(deg: float) -> float:
     return (deg + 180) % 360 - 180
+
+
+def _circ_median(angles: Sequence[float]) -> tuple[float, float]:
+    """Median and spread of angles (deg) around their circular mean: a cluster across +-180 deg stays one cluster."""
+    c = math.degrees(cmath.phase(sum(cmath.exp(1j * math.radians(a)) for a in angles)))
+    rel = sorted(_wrap(a - c) for a in angles)
+    m = len(rel) // 2
+    med = rel[m] if len(rel) % 2 else (rel[m - 1] + rel[m]) / 2
+    return _wrap(c + med), rel[-1] - rel[0]
 
 
 def _basis(angle: float) -> str:
@@ -251,14 +262,16 @@ def hearing_circuit(sender: int | None, angle: float, tag: str = "") -> QuantumC
     for q in rx:
         qc.rz(-math.radians(angle), q)
         qc.h(q)
+    qc.barrier()  # every readout rotation before any final measurement (QI runs single-qubit gates late)
+    for q in rx:
         qc.measure(q, q)
     return qc
 
 
-def past_circuit(sender: int | None, angle: float) -> QuantumCircuit:
+def past_circuit(sender: int | None, angle: float, copy: int = 1) -> QuantumCircuit:
     """The receivers are read first; only then is the sender measured (bit 0) or nothing happens."""
     qc = QuantumCircuit(len(ALL), 1 + len(RECEIVERS),
-                        name=f"whisper-past-{'none' if sender is None else f'q{sender}'}-{_basis(angle)}")
+                        name=f"whisper-past-{'none' if sender is None else f'q{sender}'}-{_basis(angle)}-{copy}")
     for r in RECEIVERS:
         qc.h(r)
     qc.barrier()
@@ -300,7 +313,8 @@ MAP_ROWS = ("start", *ALL, "end")  # the map in time order: reference, each send
 def controls_plan() -> list[QuantumCircuit]:
     """Past first (its four circuits side by side, the pair to compare adjacent), then the map between two references,
     then the Bell pair (bit 0 and bit 1 adjacent in each basis): drift between compared circuits stays small."""
-    past = [past_circuit(s, a) for a in (0.0, 90.0) for s in PAST_SENDERS.values()]
+    past = [past_circuit(s, a, c) for a in (0.0, 90.0)
+            for s, c in ((None, 1), (NEAR, 1), (NEAR, 2), (None, 2))]  # ABBA: a linear drift cancels
     hear = [hearing_circuit(None if row in ("start", "end") else row, a, row if row in ("start", "end") else "")
             for row in MAP_ROWS for a in (0.0, 90.0)]
     bell = [entangled_circuit(b, basis) for basis in BASES3 for b in (0, 1)]
@@ -322,25 +336,32 @@ def _exp(counts: dict[str, int], j: int, width: int) -> tuple[float, float]:
 
 def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
     """counts in the order of controls_plan()."""
-    n_past, n_map, n_bell = 2 * len(PAST_SENDERS), 2 * len(MAP_ROWS), 2 * len(BASES3)
+    n_past, n_map, n_bell = 8, 2 * len(MAP_ROWS), 2 * len(BASES3)
     if len(counts) != n_past + n_map + n_bell:
         raise ValueError(f"expected {n_past + n_map + n_bell} circuits, got {len(counts)}")
     past, hear, bell = counts[:n_past], counts[n_past:n_past + n_map], counts[n_past + n_map:]
     lines: list[str] = []
     metrics: dict = {}
 
-    lines.append("To the past: receivers read BEFORE the sender acts (q3 measured afterwards, or nothing)")
+    lines.append("To the past: receivers read BEFORE the sender acts (q3 measured afterwards, or nothing; ABBA order)")
     metrics["past"] = {}
     width = 1 + len(RECEIVERS)
     for i, r in enumerate(RECEIVERS):
-        (nx, nxs), (qx, qxs), (ny, nys), (qy, qys) = (_exp(c, 1 + i, width) for c in past)
-        d = complex(qx - nx, qy - ny)
-        se = math.sqrt(nxs ** 2 + qxs ** 2 + nys ** 2 + qys ** 2)
-        z = abs(d) / se
-        lines.append(f"  q{r}: vector with q3 measured later minus with nothing later: |d| = {abs(d):.4f} "
-                     f"(+- {se:.4f}, {z:.1f} errors): " + ("signal from the future NOT seen" if z <= CONTROL_SIGMA else
-                                                          "DIFFERENCE: check the server's ordering first"))
-        metrics["past"][f"q{r}"] = {"d_abs": abs(d), "d_se": se, "sigma": z}
+        comp = []
+        for b in (0, 4):  # x then y: none, q3, q3, none
+            (n1, s1), (q1_, t1), (q2_, t2), (n2, s2) = (_exp(c, 1 + i, width) for c in past[b:b + 4])
+            comp.append(((q1_ + q2_) / 2 - (n1 + n2) / 2,
+                         max(math.sqrt(s1 ** 2 + t1 ** 2 + t2 ** 2 + s2 ** 2) / 2, 1e-6)))
+        (dx, sx), (dy, sy) = comp
+        z = math.hypot(dx / sx, dy / sy)
+        if r == RECEIVERS[0]:
+            verdict = ("signal from the future NOT seen" if z <= PAST_NORM
+                       else "DIFFERENCE: check the server's ordering first")
+        else:
+            verdict = "descriptive (the rule judges q1; q6 drifts between circuits)"
+        lines.append(f"  q{r}: q3 measured later minus nothing later: dX {dx:+.4f} +- {sx:.4f}, dY {dy:+.4f} +- {sy:.4f}, "
+                     f"norm {z:.1f} (rule: {PAST_NORM}): {verdict}")
+        metrics["past"][f"q{r}"] = {"dx": dx, "dy": dy, "dx_se": sx, "dy_se": sy, "norm": z}
 
     w = len(ALL) + 1
     vec: dict[tuple[object, int], Vector] = {}
@@ -382,10 +403,10 @@ def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]
         f"q{q} {metrics['qubits'][f'q{q}']['drift_deg']:+.1f}" for q in ALL))
     specific, drifting = [], []
     for q in ALL:
-        turns = sorted((turn(s, q), s) for s in ALL if s != q)
-        med = turns[len(turns) // 2][0][0]
+        turns = [(turn(s, q), s) for s in ALL if s != q]
+        med, spread = _circ_median([t for (t, _), _ in turns])
         metrics["qubits"][f"q{q}"]["median_turn_deg"] = med
-        metrics["qubits"][f"q{q}"]["spread_deg"] = max(t for (t, _), _ in turns) - min(t for (t, _), _ in turns)
+        metrics["qubits"][f"q{q}"]["spread_deg"] = spread
         if abs(metrics["qubits"][f"q{q}"]["drift_deg"]) > DRIFT_DEG:
             drifting.append(f"q{q}")
             continue

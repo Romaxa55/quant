@@ -38,6 +38,7 @@ class Experiment:
     transpile: dict = field(default_factory=dict)  # e.g. pinned physical qubits
     save_shots: bool = False  # keep every shot in runs/*.json (open data), not only the counts
     meta: dict = field(default_factory=dict)
+    max_batch: int | None = None  # at most this many circuits per batch
 
 
 def _top(counts: dict[str, int], k: int = 8) -> list[str]:
@@ -279,13 +280,14 @@ def whisper_controls() -> Experiment:
         return Report("Whisper, step 3: who hears whom, and what must not get through", lines, metrics)
 
     return Experiment("whisper-controls", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      max_batch=W.CONTROLS_BATCH,
                       transpile={"optimization_level": 1, "initial_layout": list(range(len(W.ALL))),
                                  "routing_method": "none"},
                       meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR,
                                         "bell": [W.NEAR, W.BELL_HELPER, W.BELL_FAR_END]},
                             "circuits": [qc.name for qc in circuits],
-                            "counts_format": "past (first 4): bit 0 = q3 (measured last), bits 1, 2 = q1, q6; "
-                                             "map (next 22, reference, q0..q8, reference): bit q = qubit q, bit 9 = the "
+                            "counts_format": "past (first 8, ABBA per basis): bit 0 = q3 (measured last), bits 1, 2 = "
+                                             "q1, q6; map (next 22, reference, q0..q8, reference): bit q = qubit q, bit 9 = the "
                                              "measured qubit's mid-circuit outcome; bell (last 6): bit 0 = sender, "
                                              "bit 1 = q0, bit 2 = q1"})
 

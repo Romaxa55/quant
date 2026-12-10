@@ -210,7 +210,7 @@ def cmd_experiment(args) -> int:
                     return 3
             else:
                 ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
-                                on_submit=on_submit, transpile_options=exp.transpile)
+                                on_submit=on_submit, transpile_options=exp.transpile, max_batch=exp.max_batch)
     except (TargetError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -279,7 +279,8 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     is_hw = target.is_hardware
     if missing:
         new = target.run(missing, shots, memory=exp.memory, tags=[exp.name, *exp.tags], on_submit=on_submit,
-                         transpile_options=exp.transpile, earlier_batches=job_ids)
+                         transpile_options=exp.transpile, earlier_batches=job_ids,
+                         max_batch=exp.max_batch)
         found.update({qc.name: r for qc, r in zip(missing, new.results, strict=True)})
         job_ids += new.job_ids
     shot_counts = {r.shots for r in found.values()}
