@@ -186,7 +186,8 @@ def cmd_experiment(args) -> int:
         if submitted and args.target.startswith("ibm"):
             print(f"\nstopped waiting. Fetch later: qlab {args.experiment} ... --job-id {submitted[-1]}")
         elif args.target.startswith("qi:") and (submitted or args.qi_batches):
-            batches = ",".join(b for b in (args.qi_batches or "", *submitted) if b)
+            earlier = [b.strip() for b in (args.qi_batches or "").split(",") if b.strip()]
+            batches = ",".join([*earlier, *submitted])
             print(f"\nstopped waiting; the batches keep running on the provider side. "
                   f"Resume later: qlab {args.experiment} ... --qi-batches {batches}")
         elif submitted:

@@ -523,8 +523,8 @@ def test_resume_that_fails_again_lists_the_earlier_batches_too(monkeypatch, caps
         assert cli.main(resume) == 2
         assert "submitted so far: 994700,994746 (resume with --qi-batches)" in capsys.readouterr().err, broken
     target(1, "interrupt")
-    assert cli.main(resume) == 130
-    assert "--qi-batches 994700,994746" in capsys.readouterr().out
+    assert cli.main([*resume[:-1], "994700, 994699"]) == 130
+    assert "--qi-batches 994700,994699,994746" in capsys.readouterr().out
 
 
 def test_run_without_per_shot_data_is_still_saved(tmp_path, monkeypatch):
