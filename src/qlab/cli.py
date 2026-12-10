@@ -370,6 +370,9 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
             print(f"error: {path.name} was built with other circuits, order or angles than this code", file=sys.stderr)
             return 2
         lines, _ = W.analyze_pair(data["counts"])
+        if data.get("is_hardware") and len(data.get("job_ids", [])) != W.PAIR_BATCHES:
+            lines.append(f"warning: {len(data.get('job_ids', []))} batches instead of {W.PAIR_BATCHES}: the ABBA groups "
+                         "may be split between batches; the verdicts are unclear until the grouping is checked")
     elif data["experiment"].startswith("whisper-beacon-"):
         b = meta["beacon"]
         plan = [qc.name for qc in W.beacon_plan(b["kind"], b["time"], W.BEACON_DECODER)]
@@ -543,7 +546,7 @@ def parser() -> argparse.ArgumentParser:
     wh.add_argument("--controls", action="store_true",
                     help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
     wh.add_argument("--pair", action="store_true",
-                    help="step 3b: does measuring q3 leave q6 elsewhere than measuring q5 does (192 circuits, batches of 4)")
+                    help="step 3b: does measuring q3 leave q6 elsewhere than measuring q5 does (160 circuits, batches of 4)")
     wh.add_argument("--beacon", choices=W.BEACON_KINDS,
                     help="step 4: listen before the time --at, send that time at that time, listen after; "
                          "needs --at and --decoder (near vs none)")

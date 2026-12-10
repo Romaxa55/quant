@@ -450,22 +450,28 @@ PAIR_SETS = {
     "hello": {1: 24.4, 6: -97.5},  # HELLO's decoder angles: a straight repeat of HELLO, turn and length together
 }
 PAIR_LENGTH = {1: 0.94, 6: 0.86}  # the receivers' vector lengths after a mid-circuit measurement (both cals)
-PAIR_VECTOR = {1: 129.4, 6: -41.2}  # their directions (mean of both cals), for the readout-alignment guard
-PAIR_BATCHES = 48  # batches of 4 (q3 q5 q5 q3 / q5 q3 q3 q5 alternating); every third batch reads at HELLO's angles
+PAIR_BATCHES = 40  # batches of 4; every second batch reads at HELLO's angles; ABBA and BAAB alternate within each set
 PAIR_PREDICT = {"across": 0.0184, "hello": -0.0153}  # q6, from HELLO (-0.0153 at -97.5 deg; across: / sin 56.3 deg)
 PAIR_SIGMA = 5.0
-PAIR_ALIGN_DEG = 20.0  # across: if q6's vector is further than this from the expected direction, the verdict is unclear
+PAIR_ALIGN_DEG = 8.0  # across: a length difference leaks in as (dr/2) sin(offset); at 8 deg HELLO's whole effect as a
+#                       length (dr = -0.055) leaks 0.0038, about 2 errors: further off than this, the verdict is unclear
+PAIR_HELLO_P0 = 0.77  # q6's mean P(0) in HELLO, for comparison with the 'hello' batches
+
+
+def _offset(p0: float, r: int) -> float:
+    """across: P(0) = (1 + r sin(offset)) / 2, the vector's offset from the reading's normal (+ = counter-clockwise)."""
+    return math.degrees(math.asin(max(-1.0, min(1.0, (2 * p0 - 1) / PAIR_LENGTH[r]))))
 
 
 def pair_set(b: int) -> str:
-    return "hello" if b % 3 == 2 else "across"
+    return "hello" if b % 2 == 1 else "across"
 
 
 def pair_plan() -> list[QuantumCircuit]:
     """Only the sender differs: q3 (near: q6's and q1's neighbour) or q5 (far: next to neither), ABBA in every batch."""
     out = []
     for b in range(PAIR_BATCHES):
-        order = (NEAR, FAR, FAR, NEAR) if b % 2 == 0 else (FAR, NEAR, NEAR, FAR)
+        order = (NEAR, FAR, FAR, NEAR) if b % 4 < 2 else (FAR, NEAR, NEAR, FAR)
         kind = pair_set(b)
         for k, sender in enumerate(order):
             out.append(circuit(sender, PAIR_SETS[kind], f"whisper-pair-{b:02d}-{k}-q{sender}-{kind}"))
@@ -487,7 +493,7 @@ def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
     for kind in PAIR_SETS:
         batches = [b for b in range(PAIR_BATCHES) if pair_set(b) == kind]
         for i, r in enumerate(RECEIVERS):
-            diffs, shot_var, p_all = [], 0.0, []
+            diffs, shot_var, p_all, offs = [], 0.0, [], []
             for b in batches:
                 group: dict[int, list[float]] = {NEAR: [], FAR: []}
                 var = 0.0
@@ -500,23 +506,31 @@ def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
                     var += p0 * (1 - p0) / n / 4
                 diffs.append(sum(group[NEAR]) / 2 - sum(group[FAR]) / 2)
                 shot_var += var
+                offs.append(_offset(sum(group[NEAR] + group[FAR]) / 4, r))
             d = sum(diffs) / len(diffs)
             spread = math.sqrt(sum((x - d) ** 2 for x in diffs) / (len(diffs) - 1) / len(diffs))
             shot = math.sqrt(shot_var) / len(diffs)
             se = max(spread, shot)
             t = d / se
             pbar = sum(p_all) / len(p_all)
-            off = math.degrees(math.asin(max(-1.0, min(1.0, (2 * pbar - 1) / PAIR_LENGTH[r]))))
-            note = ""
+            m = {"diff": d, "se": se, "spread_se": spread, "shot_se": shot, "sigma": t, "mean_p0": pbar,
+                 "batches": diffs}
             if kind == "across":
+                off = _offset(pbar, r)
                 deg = math.degrees(math.asin(max(-1.0, min(1.0, 2 * d / PAIR_LENGTH[r]))))
-                note = f", about {deg:+.1f} deg; mean P(0) {pbar:.3f}: vector {off:+.1f} deg off the expected"
+                note = (f", about {deg:+.1f} deg; vector {off:+.1f} deg off the reading's normal "
+                        f"(batches up to {max(abs(o) for o in offs):.1f})")
+                m.update(vector_off_deg=off, batch_off_deg=offs)
+            else:
+                note = f"; mean P(0) {pbar:.3f}" + (f" (HELLO {PAIR_HELLO_P0})" if r == 6 else "")
             if r != 6:
-                verdict = "descriptive (the calibrations: q3 and q5 turn q1 alike to about 0.6 deg, d about -0.004)"
+                verdict = ("descriptive (the calibrations: q3 and q5 turn q1 alike to about 0.6 deg; d about "
+                           + ("-0.004)" if kind == "across" else "+0.004)"))
             elif kind == "across":
                 pred = PAIR_PREDICT["across"]
-                if abs(off) > PAIR_ALIGN_DEG:
-                    verdict = "unclear: q6's vector is not where the reading expects it, a length difference can leak in"
+                if abs(m["vector_off_deg"]) > PAIR_ALIGN_DEG:
+                    verdict = (f"unclear: q6's vector is more than {PAIR_ALIGN_DEG:g} deg off the reading's normal, a "
+                               "length difference can leak in")
                 elif t >= PAIR_SIGMA:
                     verdict = ("CONFIRMED: q3 leaves q6 further counter-clockwise than q5 does (turns it less "
                                "clockwise)")
@@ -534,14 +548,13 @@ def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
                 elif t >= PAIR_SIGMA:
                     verdict = "OPPOSITE to HELLO: a difference, but of the other sign"
                 elif (d - pred) / se >= PAIR_SIGMA:
-                    verdict = f"NOT replicated: HELLO's {pred} is excluded, it was drift"
+                    verdict = f"NOT replicated: HELLO's {pred} is excluded (drift in HELLO, or the chip has changed)"
                 else:
                     verdict = "unclear: neither replicated nor excluded"
             lines.append(f"  {kind} q{r}: P(0) after q3 minus after q5 {d:+.4f} +- {se:.4f} ({t:+.1f} errors over "
                          f"{len(diffs)} batches; batch spread +- {spread:.4f}, shot noise alone +- {shot:.4f}){note}: "
                          f"{verdict}")
-            metrics[f"{kind}-q{r}"] = {"diff": d, "se": se, "spread_se": spread, "shot_se": shot, "sigma": t,
-                                       "mean_p0": pbar, "vector_off_deg": off, "batches": diffs}
+            metrics[f"{kind}-q{r}"] = m
     return lines, metrics
 
 

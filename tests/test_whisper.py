@@ -367,21 +367,29 @@ def test_from_run_of_controls_refuses_other_circuits(tmp_path, capsys):
     assert "other circuits" in capsys.readouterr().err
 
 
-def _pair_counts(extra: float = 0.0, drift: float = 0.0, common: float = 0.0):
-    """Both senders turn the receivers as q3 did in the probes (q6 also by `common`); q3 adds `extra` deg to q6."""
-    plan, circuits = W.pair_plan(), []
+def _pair_counts(extra: float = 0.0, drift: float = 0.0, common: float = 0.0, blur: float = 0.0):
+    """Both senders turn the receivers as q3 did in the probes (q6 also by `common`); q3 adds `extra` deg to q6, or
+    shortens q6's vector by mixing turns of +-`blur` deg (half the shots each)."""
+    plan, circuits, halves = W.pair_plan(), [], []
     for j, qc in enumerate(plan):
-        qc = qc.copy()
-        second = [k for k, i in enumerate(qc.data) if i.operation.name == "barrier"][1]
         sender = int(qc.name.split("-q")[1].split("-")[0])
-        for r, deg in TURN.items():
-            deg += drift * j / (len(plan) - 1) + (extra if r == 6 and sender == W.NEAR else 0.0)
-            deg += common if r == 6 else 0.0
-            qc.data.insert(second, CircuitInstruction(RZGate(math.radians(deg)), [qc.qubits[r]]))
-        circuits.append(qc)
+        for sign in ((1, -1) if blur and sender == W.NEAR else (0,)):
+            c = qc.copy()
+            second = [k for k, i in enumerate(c.data) if i.operation.name == "barrier"][1]
+            for r, deg in TURN.items():
+                deg += drift * j / (len(plan) - 1) + (extra if r == 6 and sender == W.NEAR else 0.0)
+                deg += (common + sign * blur) if r == 6 else 0.0
+                c.data.insert(second, CircuitInstruction(RZGate(math.radians(deg)), [c.qubits[r]]))
+            circuits.append(c)
+            halves.append(j)
     sim = AerSimulator(seed_simulator=5)
-    res = sim.run(transpile(circuits, sim, optimization_level=1), shots=8192).result()
-    return [res.get_counts(i) for i in range(len(circuits))]
+    shots = [4096 if halves.count(j) == 2 else 8192 for j in halves]
+    tqc = transpile(circuits, sim, optimization_level=1)
+    out: list[dict[str, int]] = [{} for _ in plan]
+    for c, j, n in zip(tqc, halves, shots, strict=True):
+        for key, v in sim.run(c, shots=n).result().get_counts().items():
+            out[j][key] = out[j].get(key, 0) + v
+    return out
 
 
 def _line(lines, head):
@@ -394,9 +402,11 @@ def test_pair_plan_alternates_q3_and_q5_inside_every_batch():
     for b in range(W.PAIR_BATCHES):
         names = [qc.name for qc in plan[4 * b:4 * b + 4]]
         senders = [int(n.split("-q")[1].split("-")[0]) for n in names]
-        assert senders == ([3, 5, 5, 3] if b % 2 == 0 else [5, 3, 3, 5])
-        assert all(n.endswith("-hello" if b % 3 == 2 else "-across") for n in names)
-    assert sum(W.pair_set(b) == "across" for b in range(W.PAIR_BATCHES)) == 32
+        assert senders == ([3, 5, 5, 3] if b % 4 < 2 else [5, 3, 3, 5])
+        assert all(n.endswith("-hello" if b % 2 else "-across") for n in names)
+    for kind in W.PAIR_SETS:
+        orders = [b % 4 < 2 for b in range(W.PAIR_BATCHES) if W.pair_set(b) == kind]
+        assert len(orders) == 20 and sum(orders) == 10  # ABBA and BAAB balanced inside each set
     near, far = plan[0], plan[1]
     assert [i.operation.name for i in near.data] == [i.operation.name for i in far.data]
 
@@ -405,7 +415,7 @@ def test_pair_finds_the_predicted_turn_and_nothing_on_an_ideal_chip():
     lines, m = W.analyze_pair(_pair_counts())
     assert abs(m["across-q6"]["diff"]) < 3 * m["across-q6"]["se"]
     assert "is excluded" in _line(lines, "  across q6:") and "NOT replicated" in _line(lines, "  hello q6:")
-    assert "descriptive" in _line(lines, "  across q1:")
+    assert "descriptive" in _line(lines, "  across q1:") and "+0.004" in _line(lines, "  hello q1:")
     lines, m = W.analyze_pair(_pair_counts(extra=2.4))
     assert "CONFIRMED" in _line(lines, "  across q6:") and "REPLICATED" in _line(lines, "  hello q6:")
     assert m["across-q6"]["diff"] == pytest.approx(0.0208, abs=0.005)
@@ -414,14 +424,20 @@ def test_pair_finds_the_predicted_turn_and_nothing_on_an_ideal_chip():
 
 
 def test_pair_slow_drift_is_not_a_difference():
-    lines, m = W.analyze_pair(_pair_counts(drift=10.0))
+    lines, m = W.analyze_pair(_pair_counts(drift=-10.0))
     assert "is excluded" in _line(lines, "  across q6:") and abs(m["across-q6"]["sigma"]) < 4
 
 
+def test_pair_a_length_difference_is_not_a_turn():
+    lines, m = W.analyze_pair(_pair_counts(blur=19.1))
+    assert "is excluded" in _line(lines, "  across q6:") and "REPLICATED" in _line(lines, "  hello q6:")
+
+
 def test_pair_says_unclear_when_q6_is_not_across_the_reading():
-    lines, m = W.analyze_pair(_pair_counts(extra=2.4, common=40.0))
-    assert abs(m["across-q6"]["vector_off_deg"]) > W.PAIR_ALIGN_DEG
+    lines, m = W.analyze_pair(_pair_counts(blur=19.1, common=-20.0))
+    assert m["across-q6"]["vector_off_deg"] < -W.PAIR_ALIGN_DEG
     assert "unclear: q6's vector" in _line(lines, "  across q6:")
+    assert "CONFIRMED" not in _line(lines, "  across q6:")
 
 
 def test_pair_cli_guards_and_from_run(tmp_path, capsys):
@@ -440,4 +456,8 @@ def test_pair_cli_guards_and_from_run(tmp_path, capsys):
     names = exp.meta["circuits"]
     run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
                                "counts": counts, "meta": dict(exp.meta, circuits=names[::-1])}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    angles = dict(exp.meta, read_deg={"across": {"q1": 0.0, "q6": 0.0}, "hello": exp.meta["read_deg"]["hello"]})
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": angles}))
     assert main(["whisper", "--from-run", str(run)]) == 2
