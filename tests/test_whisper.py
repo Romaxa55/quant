@@ -365,3 +365,63 @@ def test_from_run_of_controls_refuses_other_circuits(tmp_path, capsys):
                                "counts": counts, "meta": dict(exp.meta, circuits=names[1:] + names[:1])}))
     assert main(["whisper", "--from-run", str(run)]) == 2
     assert "other circuits" in capsys.readouterr().err
+
+
+def _pair_counts(extra: float = 0.0, drift: float = 0.0):
+    """Both senders turn the receivers as q3 did in the probes; q3 adds `extra` deg to q6; `drift` deg over the run."""
+    plan, circuits = W.pair_plan(), []
+    for j, qc in enumerate(plan):
+        qc = qc.copy()
+        second = [k for k, i in enumerate(qc.data) if i.operation.name == "barrier"][1]
+        sender = int(qc.name.rsplit("-q", 1)[1])
+        for r, deg in TURN.items():
+            deg += drift * j / (len(plan) - 1) + (extra if r == 6 and sender == W.NEAR else 0.0)
+            qc.data.insert(second, CircuitInstruction(RZGate(math.radians(deg)), [qc.qubits[r]]))
+        circuits.append(qc)
+    sim = AerSimulator(seed_simulator=5)
+    res = sim.run(transpile(circuits, sim, optimization_level=1), shots=8192).result()
+    return [res.get_counts(i) for i in range(len(circuits))]
+
+
+def test_pair_plan_alternates_q3_and_q5_inside_every_batch():
+    plan = W.pair_plan()
+    assert len(plan) == 4 * W.PAIR_BATCHES and X.whisper_pair().max_batch == 4
+    for b in range(W.PAIR_BATCHES):
+        senders = [int(qc.name.rsplit("-q", 1)[1]) for qc in plan[4 * b:4 * b + 4]]
+        assert senders == ([3, 5, 5, 3] if b % 2 == 0 else [5, 3, 3, 5])
+    near, far = plan[0], plan[1]
+    assert [i.operation.name for i in near.data] == [i.operation.name for i in far.data]
+
+
+def test_pair_finds_the_predicted_turn_and_nothing_on_an_ideal_chip():
+    lines, m = W.analyze_pair(_pair_counts())
+    assert abs(m["q6"]["diff"]) < 3 * m["q6"]["se"] and "NOT confirmed" in lines[2]
+    assert "descriptive" in lines[1]
+    lines, m = W.analyze_pair(_pair_counts(extra=2.4))
+    assert "CONFIRMED" in lines[2] and 1.5 < m["q6"]["deg"] < 4
+    lines, m = W.analyze_pair(_pair_counts(extra=-2.4))
+    assert "OPPOSITE" in lines[2]
+
+
+def test_pair_slow_drift_is_not_a_difference():
+    lines, m = W.analyze_pair(_pair_counts(drift=10.0))
+    assert "NOT confirmed" in lines[2] and abs(m["q6"]["sigma"]) < 4
+
+
+def test_pair_cli_guards_and_from_run(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    assert main(["whisper", "--pair", "--controls", "-s", "10"]) == 2
+    assert "runs of their own" in capsys.readouterr().err
+    exp, counts = X.whisper_pair(), _pair_counts()
+    run = tmp_path / "pair.json"
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": exp.meta}))
+    assert main(["whisper", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_pair(counts)[0]
+    names = exp.meta["circuits"]
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": dict(exp.meta, circuits=names[::-1])}))
+    assert main(["whisper", "--from-run", str(run)]) == 2

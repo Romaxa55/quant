@@ -292,6 +292,25 @@ def whisper_controls() -> Experiment:
                                              "bit 1 = q0, bit 2 = q1"})
 
 
+def whisper_pair() -> Experiment:
+    """Step 3b of whisper: does measuring q3 turn q6 more than measuring q5 does (HELLO's open +2.4 deg)?"""
+    circuits = W.pair_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_pair([r.counts for r in ex.results])
+        return Report("Whisper, step 3b: q6 and its neighbour", lines, metrics)
+
+    return Experiment("whisper-pair", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      max_batch=4,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},
+                            "circuits": [qc.name for qc in circuits],
+                            "read_deg": {f"q{r}": a for r, a in W.PAIR_READ.items()},
+                            "counts_format": "classical bit 0 = the sender's mid-circuit outcome (q3 or q5, see the "
+                                             "circuit name), bits 1, 2 = receivers q1, q6"})
+
+
 def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
     """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
     import time as _time

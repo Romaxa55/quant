@@ -56,8 +56,8 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "whisper":
-            if sum(map(bool, (args.message, args.controls, args.beacon))) > 1:
-                raise ValueError("--message, --controls and --beacon are runs of their own: give one of them")
+            if sum(map(bool, (args.message, args.controls, args.beacon, args.pair))) > 1:
+                raise ValueError("--message, --controls, --pair and --beacon are runs of their own: give one of them")
             if args.decoder and not (args.message or args.beacon):
                 raise ValueError("--decoder goes with --message or --beacon; without them whisper runs the calibration")
             if bool(args.at) != bool(args.beacon):
@@ -65,6 +65,8 @@ def _build(args) -> X.Experiment:
                                  "--beacon")
             if args.controls:
                 return X.whisper_controls()
+            if args.pair:
+                return X.whisper_pair()
             if args.beacon:
                 if not args.decoder:
                     raise ValueError("--beacon needs --decoder (near vs none, from the calibration)")
@@ -344,7 +346,7 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     try:
         data = json.loads(path.read_text())
         meta = data.get("meta", {})
-        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls",
+        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls", "whisper-pair",
                                            *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS)) or "whisper" not in meta):
             raise ValueError(f"{path.name} is not a whisper run")
         if len(data["counts"]) != len(meta.get("circuits", [])):
@@ -362,6 +364,11 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
             print(f"error: {path.name} was built with other circuits or another order than this code", file=sys.stderr)
             return 2
         lines, _ = W.analyze_controls(data["counts"])
+    elif data["experiment"] == "whisper-pair":
+        if meta.get("circuits") != [qc.name for qc in W.pair_plan()]:
+            print(f"error: {path.name} was built with other circuits or another order than this code", file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_pair(data["counts"])
     elif data["experiment"].startswith("whisper-beacon-"):
         b = meta["beacon"]
         plan = [qc.name for qc in W.beacon_plan(b["kind"], b["time"], W.BEACON_DECODER)]
@@ -534,6 +541,8 @@ def parser() -> argparse.ArgumentParser:
     wh.add_argument("--decoder", help="decoder angle per receiver from the calibration, e.g. 1:120.5,6:-31")
     wh.add_argument("--controls", action="store_true",
                     help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
+    wh.add_argument("--pair", action="store_true",
+                    help="step 3b: does measuring q3 turn q6 more than measuring q5 does (64 circuits, batches of 4)")
     wh.add_argument("--beacon", choices=W.BEACON_KINDS,
                     help="step 4: listen before the time --at, send that time at that time, listen after; "
                          "needs --at and --decoder (near vs none)")

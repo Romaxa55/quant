@@ -443,6 +443,76 @@ def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]
     return lines, metrics
 
 
+# ---------------------------------------------------------------- step 3b: does q3 turn q6 more than q5 does?
+
+PAIR_READ = {1: -140.3, 6: 49.3}  # perpendicular to the receivers' vectors after a mid-circuit measurement (both cals)
+PAIR_LENGTH = {1: 0.94, 6: 0.86}  # the receivers' vector lengths after a mid-circuit measurement (both cals), for degrees
+PAIR_BATCHES = 16  # batches of 4: near far far near, then far near near far, alternating
+PAIR_PREDICT = 0.0155  # q6 in HELLO, within batches: -0.0153 +- 0.0040 read at -121.8 deg (sensitivity sin 80.8 deg);
+#                        read across the vector (sin 90 deg) the same turn gives +0.0155, about +2 deg at length 0.86
+PAIR_MIN = PAIR_PREDICT / 3  # a confirmed or opposite difference must also be at least a third of the prediction
+PAIR_SIGMA = 5.0
+
+
+def pair_plan() -> list[QuantumCircuit]:
+    """Only the sender differs: q3 (near: q6's and q1's neighbour) or q5 (far: next to neither), ABBA in every batch."""
+    out = []
+    for b in range(PAIR_BATCHES):
+        order = (NEAR, FAR, FAR, NEAR) if b % 2 == 0 else (FAR, NEAR, NEAR, FAR)
+        for k, sender in enumerate(order):
+            out.append(circuit(sender, PAIR_READ, f"whisper-pair-{b:02d}-{k}-q{sender}"))
+    return out
+
+
+def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
+    """counts in the order of pair_plan(). Per batch: P(0) after q3 minus after q5; the error from the batch spread."""
+    plan = pair_plan()
+    if len(counts) != len(plan):
+        raise ValueError(f"expected {len(plan)} circuits, got {len(counts)}")
+    senders = [int(qc.name.rsplit("-q", 1)[1]) for qc in plan]
+    width = 1 + len(RECEIVERS)
+    lines = [f"Does measuring q3 (q6's neighbour) turn q6 differently from measuring q5 (next to neither)? "
+             f"{PAIR_BATCHES} batches of 4, q3 and q5 in ABBA order; receivers read across their vectors "
+             f"(q1 at {PAIR_READ[1]} deg, q6 at {PAIR_READ[6]} deg), P(0) rises when q3 turns them further "
+             f"counter-clockwise than q5"]
+    metrics: dict = {}
+    for i, r in enumerate(RECEIVERS):
+        diffs, shot_var = [], 0.0
+        for b in range(PAIR_BATCHES):
+            group: dict[int, list[float]] = {NEAR: [], FAR: []}
+            var = 0.0
+            for k in range(4):
+                c = counts[4 * b + k]
+                n = sum(c.values())
+                p0 = sum(v for key, v in c.items() if _bitk(key, 1 + i, width) == 0) / n
+                group[senders[4 * b + k]].append(p0)
+                var += p0 * (1 - p0) / n / 4
+            diffs.append(sum(group[NEAR]) / 2 - sum(group[FAR]) / 2)
+            shot_var += var
+        d = sum(diffs) / len(diffs)
+        spread = math.sqrt(sum((x - d) ** 2 for x in diffs) / (len(diffs) - 1) / len(diffs))
+        shot = math.sqrt(shot_var) / len(diffs)
+        se = max(spread, shot)
+        t = d / se
+        deg = math.degrees(math.asin(max(-1.0, min(1.0, 2 * d / PAIR_LENGTH[r]))))
+        if r == 6:
+            if t >= PAIR_SIGMA and d >= PAIR_MIN:
+                verdict = "CONFIRMED: q3 turns q6 further than q5 does"
+            elif t <= -PAIR_SIGMA and d <= -PAIR_MIN:
+                verdict = "OPPOSITE: q5 turns q6 further than q3 does (not the prediction, but a pair-specific effect)"
+            elif (PAIR_PREDICT - d) / se >= PAIR_SIGMA:
+                verdict = f"NOT confirmed: the predicted +{PAIR_PREDICT} is excluded; q3 and q5 turn q6 alike"
+            else:
+                verdict = "unclear: neither confirmed nor excluded"
+        else:
+            verdict = "descriptive (the calibrations say q3 and q5 turn q1 alike to about 0.6 deg)"
+        lines.append(f"  q{r}: P(0) after q3 minus after q5 {d:+.4f} +- {se:.4f} ({t:+.1f} errors; batch spread "
+                     f"+- {spread:.4f}, shot noise alone +- {shot:.4f}), about {deg:+.1f} deg: {verdict}")
+        metrics[f"q{r}"] = {"diff": d, "se": se, "spread_se": spread, "shot_se": shot, "sigma": t, "deg": deg,
+                            "batches": diffs}
+    return lines, metrics
+
+
 # ---------------------------------------------------------------- step 4: a beacon with the time, heard before and after
 
 BEACON_BITS = 32  # Unix time in seconds, most significant bit first
