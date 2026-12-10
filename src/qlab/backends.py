@@ -86,7 +86,8 @@ class BackendTarget:
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
             tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
-            transpile_options: dict | None = None) -> Execution:
+            transpile_options: dict | None = None, earlier_batches: Sequence[str] = ()) -> Execution:
+        """earlier_batches: batches of an earlier invocation being resumed; error hints list them too."""
         if memory and not self.supports_memory:
             raise TargetError(f"{self.spec}: backend does not return per-shot data")
         max_shots = getattr(self.backend, "max_shots", None)
@@ -101,15 +102,24 @@ class BackendTarget:
 
         results: list[RunResult] = []
         job_ids: list[str] = []
-        for start in range(0, len(isa), chunk):
+        starts = range(0, len(isa), chunk)
+        for n, start in enumerate(starts, 1):
             part = isa[start:start + chunk]
-            job = self.backend.run(part, **run_opts)
+            try:
+                job = self.backend.run(part, **run_opts)
+            except Exception as exc:  # e.g. the backend went offline between two batches
+                # A network error may come after the platform accepted the batch: then it runs but has no id here.
+                lost = ("; the batch may have been created on the platform anyway: it is not listed, "
+                        "do not add it to --qi-batches" if _transient(exc) and self.spec.startswith("qi:") else "")
+                raise TargetError(f"submitting {'new ' if earlier_batches else ''}batch {n} of {len(starts)} "
+                                  f"to {self.backend.name}: {type(exc).__name__}: {exc}"
+                                  f"{self._resume_hint([*earlier_batches, *job_ids])}{lost}") from exc
             # QIJob.job_id() is always "" (JobV1 is built with an empty id); the real id is batch_job_id.
             job_id = str(getattr(job, "batch_job_id", None) or job.job_id())
             job_ids.append(job_id)
             if on_submit:
                 on_submit(job_id)
-            res = self._wait(job, job_id, job_ids)
+            res = self._wait(job, job_id, [*earlier_batches, *job_ids])
             for i, circ in enumerate(part):
                 try:
                     rr = RunResult(
@@ -118,13 +128,14 @@ class BackendTarget:
                     )
                 except Exception as exc:  # one failed circuit fails the whole result object
                     raise TargetError(f"circuit {circ.name!r} in job {job_id}: {type(exc).__name__}: {exc}"
-                                      f"{self._resume_hint(job_ids)}") from exc
+                                      f"{self._resume_hint([*earlier_batches, *job_ids])}") from exc
                 results.append(_check_counts(rr, circ))
         return Execution(self.spec, self.backend.name, self.is_hardware, results, job_ids)
 
     def _resume_hint(self, job_ids: Sequence[str]) -> str:
+        """Nothing submitted yet: nothing to resume, the same command can simply be run again."""
         return (f"; submitted so far: {','.join(job_ids)} (resume with --qi-batches)"
-                if self.spec.startswith("qi:") else "")
+                if self.spec.startswith("qi:") and job_ids else "")
 
     def _wait(self, job, job_id: str, job_ids: Sequence[str]):
         deadline = time.monotonic() + self.result_timeout if self.result_timeout else None

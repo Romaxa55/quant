@@ -185,6 +185,11 @@ def cmd_experiment(args) -> int:
     except KeyboardInterrupt:
         if submitted and args.target.startswith("ibm"):
             print(f"\nstopped waiting. Fetch later: qlab {args.experiment} ... --job-id {submitted[-1]}")
+        elif args.target.startswith("qi:") and (submitted or args.qi_batches):
+            earlier = [b.strip() for b in (args.qi_batches or "").split(",") if b.strip()]
+            batches = ",".join([*earlier, *submitted])
+            print(f"\nstopped waiting; the batches keep running on the provider side. "
+                  f"Resume later: qlab {args.experiment} ... --qi-batches {batches}")
         elif submitted:
             print(f"\nstopped waiting; job(s) {', '.join(submitted)} keep running on the provider side")
         return 130
@@ -242,7 +247,7 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     is_hw = target.is_hardware
     if missing:
         new = target.run(missing, shots, memory=exp.memory, tags=[exp.name, *exp.tags], on_submit=on_submit,
-                         transpile_options=exp.transpile)
+                         transpile_options=exp.transpile, earlier_batches=job_ids)
         found.update({qc.name: r for qc, r in zip(missing, new.results, strict=True)})
         job_ids += new.job_ids
     shot_counts = {r.shots for r in found.values()}
