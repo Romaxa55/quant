@@ -52,8 +52,11 @@ def _build(args) -> X.Experiment:
         case "qrng":
             return X.qrng(args.bytes, args.qubits)
         case "fdnc":
+            if args.copies is not None and not args.twirl:
+                raise ValueError("--copies goes with --twirl")
             return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
-                          args.phase_robust_bell, args.mid_barrier, args.mid_only)
+                          args.phase_robust_bell, args.mid_barrier, args.mid_only, args.twirl or 0,
+                          16 if args.copies is None else args.copies)
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 
@@ -256,9 +259,9 @@ def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
     try:
-        if args.phase_robust_bell or args.mid_barrier or args.mid_only:
-            raise ValueError("--phase-robust-bell, --mid-barrier and --mid-only choose the circuits of a new run; "
-                             "a saved run is analysed with the circuits it has")
+        if args.phase_robust_bell or args.mid_barrier or args.mid_only or args.twirl or args.copies is not None:
+            raise ValueError("--phase-robust-bell, --mid-barrier, --mid-only, --twirl and --copies choose the circuits "
+                             "of a new run; a saved run is analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None
@@ -422,6 +425,13 @@ def parser() -> argparse.ArgumentParser:
                    help="needs --phase-robust-bell and A=|0> preparations (--preps 0+,0-): the mediated witness with the barrier (the verdict's) and the same "
                         "rounds with no CX, M measured only; the measurement-only line reads the latter, the gate "
                         "check compares the two; no direct gate")
+    f.add_argument("--twirl", type=int, default=0, metavar="N",
+                   help="needs --phase-robust-bell: the verdict's witness is the mediated one with the barrier, "
+                        f"Pauli-twirled in N random instances per k and preparation (N >= {F.TWIRL_MIN}), analysed as "
+                        "their mixture; identical untwirled copies run next to it; no direct gate")
+    f.add_argument("--copies", type=int, default=None, metavar="M",
+                   help=f"--twirl: untwirled copies of the witness and of the no-gate circuits per cell (default 16, "
+                        f">= {F.COPIES_MIN}): drift between circuits and the untwirled reading")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),
