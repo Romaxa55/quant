@@ -19,6 +19,7 @@ import cmath
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from qiskit import QuantumCircuit
 
@@ -137,11 +138,11 @@ def calibration(counts: Sequence[dict[str, int]]) -> dict[str, dict[int, Vector]
     return out
 
 
-def decoder(cal: dict[str, dict[int, Vector]]) -> dict[int, tuple[float, float]]:
-    """Per receiver: decoder angle (deg) and the expected error per shot."""
+def decoder(cal: dict[str, dict[int, Vector]], against: str = "far") -> dict[int, tuple[float, float]]:
+    """Per receiver: decoder angle (deg) and the expected error per shot, bit 1 = near, bit 0 = `against`."""
     out = {}
     for r in RECEIVERS:
-        d = cal["near"][r].z - cal["far"][r].z
+        d = cal["near"][r].z - cal[against][r].z
         out[r] = (math.degrees(cmath.phase(d)), 0.5 - abs(d) / 4)
     return out
 
@@ -163,6 +164,14 @@ def analyze_calibration(counts: Sequence[dict[str, int]]) -> tuple[list[str], di
         lines.append(f"  q{r}: {turn:+.1f} deg; decoder basis {dec[r][0]:+.1f} deg, expected error per shot "
                      f"{dec[r][1]:.3f}")
         metrics["decoder"][f"q{r}"] = {"angle_deg": dec[r][0], "expected_error": dec[r][1], "turn_deg": turn}
+    loud = decoder(cal, "none")
+    lines.append("Turn caused by measuring the near sender instead of nothing (step 4's carrier; that circuit is shorter):")
+    metrics["decoder_loud"] = {}
+    for r in RECEIVERS:
+        turn = (cal["near"][r].angle - cal["none"][r].angle + 180) % 360 - 180
+        lines.append(f"  q{r}: {turn:+.1f} deg; decoder basis {loud[r][0]:+.1f} deg, expected error per shot "
+                     f"{loud[r][1]:.3f}")
+        metrics["decoder_loud"][f"q{r}"] = {"angle_deg": loud[r][0], "expected_error": loud[r][1], "turn_deg": turn}
     return lines, metrics
 
 
@@ -206,4 +215,312 @@ def analyze_message(counts: Sequence[dict[str, int]], sent: Sequence[int],
             m |= {"single_shot": from_bits(single), "first_five": from_bits(five)}
         metrics["receivers"][f"q{r}"] = m
     lines.append(f"Sent: {from_bits(sent)!r}")
+    return lines, metrics
+
+
+# ---------------------------------------------------------------- step 3: what must not get through, and the map
+
+ALL = tuple(range(9))  # Tuna-9
+BELL_HELPER, BELL_FAR_END = 1, 0  # q3 -- q1 -- q0: q3 and q0 are not coupled
+PAST_SENDERS = {"none": None, "q3": NEAR}
+BASES3 = {"x": 0.0, "y": 90.0, "z": None}
+CONTROL_SIGMA = 5.0
+SPECIFIC_DEG = 15.0  # a pair is specific if its turn is off the receiver's median by more than this and CONTROL_SIGMA
+DRIFT_DEG = 7.5  # receivers whose reference drifts more than this over the map are not judged
+
+
+def _wrap(deg: float) -> float:
+    return (deg + 180) % 360 - 180
+
+
+def _basis(angle: float) -> str:
+    return "x" if angle == 0 else "y"
+
+
+def hearing_circuit(sender: int | None, angle: float, tag: str = "") -> QuantumCircuit:
+    """Every other qubit in |+>, the sender measured mid-circuit (bit 9), every other qubit read at `angle` (bit q)."""
+    name = f"whisper-map-{'none' if sender is None else f'q{sender}'}-{_basis(angle)}" + (f"-{tag}" if tag else "")
+    qc = QuantumCircuit(len(ALL), len(ALL) + 1, name=name)
+    rx = [q for q in ALL if q != sender]
+    for q in rx:
+        qc.h(q)
+    qc.barrier()
+    if sender is not None:
+        qc.measure(sender, len(ALL))
+    qc.barrier()
+    for q in rx:
+        qc.rz(-math.radians(angle), q)
+        qc.h(q)
+        qc.measure(q, q)
+    return qc
+
+
+def past_circuit(sender: int | None, angle: float) -> QuantumCircuit:
+    """The receivers are read first; only then is the sender measured (bit 0) or nothing happens."""
+    qc = QuantumCircuit(len(ALL), 1 + len(RECEIVERS),
+                        name=f"whisper-past-{'none' if sender is None else f'q{sender}'}-{_basis(angle)}")
+    for r in RECEIVERS:
+        qc.h(r)
+    qc.barrier()
+    for i, r in enumerate(RECEIVERS):
+        qc.rz(-math.radians(angle), r)
+        qc.h(r)
+        qc.measure(r, 1 + i)
+    qc.barrier()
+    if sender is not None:
+        qc.measure(sender, 0)
+    return qc
+
+
+def entangled_circuit(bit: int, basis: str) -> QuantumCircuit:
+    """q3 and q0 in a Bell pair through q1 (which returns to |0>); the sender measures q3 (bit 1) or q5 (bit 0) into bit 0;
+    q0 read in X, Y or Z into bit 1; q1 read into bit 2 (should be 0)."""
+    qc = QuantumCircuit(len(ALL), 3, name=f"whisper-bell-{bit}-{basis}")
+    qc.h(NEAR)
+    qc.barrier()
+    qc.cx(NEAR, BELL_HELPER)
+    qc.barrier()
+    qc.cx(BELL_HELPER, BELL_FAR_END)
+    qc.barrier()
+    qc.cx(NEAR, BELL_HELPER)
+    qc.barrier()
+    qc.measure(NEAR if bit else FAR, 0)
+    qc.barrier()
+    if BASES3[basis] is not None:
+        qc.rz(-math.radians(BASES3[basis]), BELL_FAR_END)
+        qc.h(BELL_FAR_END)
+    qc.measure(BELL_FAR_END, 1)
+    qc.measure(BELL_HELPER, 2)
+    return qc
+
+
+MAP_ROWS = ("start", *ALL, "end")  # the map in time order: reference, each sender, reference again
+
+
+def controls_plan() -> list[QuantumCircuit]:
+    """Past first (its four circuits side by side, the pair to compare adjacent), then the map between two references,
+    then the Bell pair (bit 0 and bit 1 adjacent in each basis): drift between compared circuits stays small."""
+    past = [past_circuit(s, a) for a in (0.0, 90.0) for s in PAST_SENDERS.values()]
+    hear = [hearing_circuit(None if row in ("start", "end") else row, a, row if row in ("start", "end") else "")
+            for row in MAP_ROWS for a in (0.0, 90.0)]
+    bell = [entangled_circuit(b, basis) for basis in BASES3 for b in (0, 1)]
+    return past + hear + bell
+
+
+def _bitk(key: str, j: int, width: int) -> int:
+    k = key.replace(" ", "")
+    if len(k) > width:
+        raise ValueError(f"counts key {key!r} has more than {width} classical bits")
+    return int(k.zfill(width)[-1 - j])
+
+
+def _exp(counts: dict[str, int], j: int, width: int) -> tuple[float, float]:
+    n = sum(counts.values())
+    e = 2 * sum(v for k, v in counts.items() if _bitk(k, j, width) == 0) / n - 1
+    return e, math.sqrt(max(1 - e * e, 0.0) / n)
+
+
+def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
+    """counts in the order of controls_plan()."""
+    n_past, n_map, n_bell = 2 * len(PAST_SENDERS), 2 * len(MAP_ROWS), 2 * len(BASES3)
+    if len(counts) != n_past + n_map + n_bell:
+        raise ValueError(f"expected {n_past + n_map + n_bell} circuits, got {len(counts)}")
+    past, hear, bell = counts[:n_past], counts[n_past:n_past + n_map], counts[n_past + n_map:]
+    lines: list[str] = []
+    metrics: dict = {}
+
+    lines.append("To the past: receivers read BEFORE the sender acts (q3 measured afterwards, or nothing)")
+    metrics["past"] = {}
+    width = 1 + len(RECEIVERS)
+    for i, r in enumerate(RECEIVERS):
+        (nx, nxs), (qx, qxs), (ny, nys), (qy, qys) = (_exp(c, 1 + i, width) for c in past)
+        d = complex(qx - nx, qy - ny)
+        se = math.sqrt(nxs ** 2 + qxs ** 2 + nys ** 2 + qys ** 2)
+        z = abs(d) / se
+        lines.append(f"  q{r}: vector with q3 measured later minus with nothing later: |d| = {abs(d):.4f} "
+                     f"(+- {se:.4f}, {z:.1f} errors): " + ("signal from the future NOT seen" if z <= CONTROL_SIGMA else
+                                                          "DIFFERENCE: check the server's ordering first"))
+        metrics["past"][f"q{r}"] = {"d_abs": abs(d), "d_se": se, "sigma": z}
+
+    w = len(ALL) + 1
+    vec: dict[tuple[object, int], Vector] = {}
+    for i, row in enumerate(MAP_ROWS):
+        cx, cy = hear[2 * i], hear[2 * i + 1]
+        for q in ALL:
+            if q != row:
+                (x, xs), (y, ys) = _exp(cx, q, w), _exp(cy, q, w)
+                vec[(row, q)] = Vector(x, y, xs, ys)
+    metrics["qubits"] = {}
+    for q in ALL:
+        a0, a1 = vec[("start", q)], vec[("end", q)]
+        metrics["qubits"][f"q{q}"] = {"phase_deg": a0.angle, "length": a0.length,
+                                      "drift_deg": _wrap(a1.angle - a0.angle), "drift_se": math.hypot(a0.angle_se,
+                                                                                                    a1.angle_se)}
+
+    def turn(s: int, q: int) -> tuple[float, float]:
+        """Turn of q while s is measured, against the reference interpolated in time between start and end."""
+        f = MAP_ROWS.index(s) / (len(MAP_ROWS) - 1)
+        a0, a1 = vec[("start", q)], vec[("end", q)]
+        ref = a0.angle + f * _wrap(a1.angle - a0.angle)
+        return _wrap(vec[(s, q)].angle - ref), math.hypot(vec[(s, q)].angle_se, (1 - f) * a0.angle_se, f * a1.angle_se)
+
+    lines.append("Hearing map: turn of each qubit (column) while another (row) is measured mid-circuit, against no "
+                 "measurement (reference interpolated between the start and the end of the map); all others in |+>")
+    lines.append("           " + "".join(f"{f'q{q}':>8s}" for q in ALL))
+    metrics["map"] = {}
+    for s in ALL:
+        row = []
+        for q in ALL:
+            if q == s:
+                row.append(f"{'--':>8s}")
+                continue
+            t, se = turn(s, q)
+            metrics["map"][f"q{s}->q{q}"] = {"turn_deg": t, "turn_se": se, "length": vec[(s, q)].length}
+            row.append(f"{t:+8.1f}")
+        lines.append(f"  meas q{s}  " + "".join(row))
+    lines.append("  reference drift over the map: " + ", ".join(
+        f"q{q} {metrics['qubits'][f'q{q}']['drift_deg']:+.1f}" for q in ALL))
+    specific, drifting = [], []
+    for q in ALL:
+        turns = sorted((turn(s, q), s) for s in ALL if s != q)
+        med = turns[len(turns) // 2][0][0]
+        metrics["qubits"][f"q{q}"]["median_turn_deg"] = med
+        metrics["qubits"][f"q{q}"]["spread_deg"] = max(t for (t, _), _ in turns) - min(t for (t, _), _ in turns)
+        if abs(metrics["qubits"][f"q{q}"]["drift_deg"]) > DRIFT_DEG:
+            drifting.append(f"q{q}")
+            continue
+        for (t, se), s in turns:
+            dev = _wrap(t - med)
+            if abs(dev) > SPECIFIC_DEG and abs(dev) > CONTROL_SIGMA * se:
+                specific.append(f"q{s}->q{q} {dev:+.1f} deg")
+    lines.append("  common turn per qubit (median over who is measured): " + ", ".join(
+        f"q{q} {metrics['qubits'][f'q{q}']['median_turn_deg']:+.1f}" for q in ALL))
+    lines.append(f"  specific (off the median by > {SPECIFIC_DEG:g} deg and > {CONTROL_SIGMA:g} errors): "
+                 + (", ".join(specific) or "none")
+                 + (f"; not judged, reference drifted > {DRIFT_DEG:g} deg: {', '.join(drifting)}" if drifting else ""))
+    metrics["specific"], metrics["drifting"] = specific, drifting
+
+    lines.append("Through entanglement: q0 in a Bell pair with q3 (not coupled to it); q3 (bit 1) or q5 (bit 0) measured")
+    metrics["bell"] = {}
+    for i, basis in enumerate(BASES3):
+        c0, c1 = bell[2 * i], bell[2 * i + 1]
+        (e0, s0), (e1, s1) = _exp(c0, 1, 3), _exp(c1, 1, 3)
+        se = math.hypot(s0, s1)
+        z = abs(e1 - e0) / se
+        lines.append(f"  q0 <{basis.upper()}>: bit 0 {e0:+.4f}, bit 1 {e1:+.4f}, difference {e1 - e0:+.4f} +- {se:.4f} "
+                     f"({z:.1f} errors): " + ("no signal" if z <= CONTROL_SIGMA else "DIFFERENCE"))
+        metrics["bell"][basis] = {"bit0": e0, "bit1": e1, "diff": e1 - e0, "se": se, "sigma": z}
+    cz = bell[2 * list(BASES3).index("z") + 1]
+    n = sum(cz.values())
+    agree = sum(v for k, v in cz.items() if _bitk(k, 0, 3) == _bitk(k, 1, 3)) / n
+    helper = sum(v for k, v in cz.items() if _bitk(k, 2, 3) == 0) / n
+    lines.append(f"  compared with q3's record (bit 1, Z): q0 equals q3's outcome in {agree:.4f} of shots; "
+                 f"helper q1 back in |0> in {helper:.4f}")
+    metrics["bell"]["agree_with_q3"] = agree
+    metrics["bell"]["helper_zero"] = helper
+    return lines, metrics
+
+
+# ---------------------------------------------------------------- step 4: a beacon with the time, heard before and after
+
+BEACON_BITS = 32  # Unix time in seconds, most significant bit first
+BEACON_KINDS = ("before", "send", "after")
+LOUD = NEAR  # carrier: bit 1 = q3 measured mid-circuit, bit 0 = nothing in between; listening circuits are all bit 0
+# circuit k carries (or is compared with) bit BEACON_ORDER[k] of the time: a fixed shuffle (random.Random(20261211)),
+# so that a slow drift of the chip cannot line up with the pattern of the bits as it did with HELLO
+BEACON_ORDER = (29, 25, 27, 0, 14, 17, 16, 8, 22, 1, 19, 5, 7, 2, 11, 10, 18, 15, 21, 26, 6, 24, 31, 13, 20, 12, 23, 28,
+                9, 3, 4, 30)
+
+
+def time_bits(t: int) -> list[int]:
+    if not 0 <= t < 2 ** BEACON_BITS:
+        raise ValueError(f"time {t} does not fit in {BEACON_BITS} bits")
+    return [(t >> (BEACON_BITS - 1 - i)) & 1 for i in range(BEACON_BITS)]
+
+
+def bits_time(bits: Sequence[int]) -> int:
+    return int("".join(map(str, bits)), 2)
+
+
+def utc(t: int) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def beacon_plan(kind: str, t: int, decoder: dict[int, float]) -> list[QuantumCircuit]:
+    """before / after: the receivers listen (nothing measured in between); send: circuit k sends bit BEACON_ORDER[k]."""
+    if kind not in BEACON_KINDS:
+        raise ValueError(f"beacon kind must be one of {BEACON_KINDS}")
+    bits = time_bits(t)
+    return [circuit(LOUD if kind == "send" and bits[BEACON_ORDER[k]] else None, decoder, f"whisper-beacon-{kind}-{k:02d}")
+            for k in range(BEACON_BITS)]
+
+
+def _detrend(p: Sequence[float]) -> tuple[list[float], float]:
+    """Residuals after a straight line through p (in circuit order) and the line's change over the run."""
+    n = len(p)
+    mx, mp = (n - 1) / 2, sum(p) / n
+    slope = sum((k - mx) * (y - mp) for k, y in enumerate(p)) / sum((k - mx) ** 2 for k in range(n))
+    return [y - mp - slope * (k - mx) for k, y in enumerate(p)], slope * (n - 1)
+
+
+def _two_groups(values: Sequence[float]) -> float:
+    """Blind threshold: the split of the sorted values with the least spread inside the two groups."""
+    v = sorted(values)
+    best = (math.inf, 0.0)
+    for i in range(1, len(v)):
+        lo, hi = v[:i], v[i:]
+        ml, mh = sum(lo) / len(lo), sum(hi) / len(hi)
+        cost = sum((x - ml) ** 2 for x in lo) + sum((x - mh) ** 2 for x in hi)
+        if cost < best[0]:
+            best = (cost, (v[i - 1] + v[i]) / 2)
+    return best[1]
+
+
+def _mean_var(x: Sequence[float]) -> tuple[float, float]:
+    m = sum(x) / len(x)
+    return m, sum((a - m) ** 2 for a in x) / (len(x) - 1)
+
+
+def analyze_beacon(counts: Sequence[dict[str, int]], t: int, kind: str) -> tuple[list[str], dict]:
+    """Per receiver: P(0) of circuits whose bit of the time is 1 minus those whose bit is 0, after removing a straight-line
+    drift, with the error from the spread between circuits (Welch; never below shot noise); and a blind decoding."""
+    if kind not in BEACON_KINDS:
+        raise ValueError(f"beacon kind must be one of {BEACON_KINDS}")
+    if len(counts) != BEACON_BITS:
+        raise ValueError(f"expected {BEACON_BITS} circuits, got {len(counts)}")
+    bits = time_bits(t)
+    f = [bits[BEACON_ORDER[k]] for k in range(BEACON_BITS)]
+    head = {"before": f"Listening BEFORE the beacon is sent; the beacon will carry {utc(t)}",
+            "send": f"The beacon: {utc(t)} sent now (bit 1 = q3 measured mid-circuit, bit 0 = nothing)",
+            "after": f"Listening AFTER the beacon {utc(t)} was sent: an echo, or anything else"}[kind]
+    lines, metrics = [head], {"time": t, "kind": kind, "receivers": {}}
+    for r in RECEIVERS:
+        ps = [p0(c, r) for c in counts]
+        res, trend = _detrend([p for p, _ in ps])
+        g = {b: [x for x, bb in zip(res, f, strict=True) if bb == b] for b in (0, 1)}
+        (m1, v1), (m0, v0) = _mean_var(g[1]), _mean_var(g[0])
+        d = m1 - m0
+        shot = {b: [p * (1 - p) / n for (p, n), bb in zip(ps, f, strict=True) if bb == b] for b in (0, 1)}
+        se_shot = math.sqrt(sum(shot[1]) / len(g[1]) ** 2 + sum(shot[0]) / len(g[0]) ** 2)
+        se = max(math.sqrt(v1 / len(g[1]) + v0 / len(g[0])), se_shot)
+        z = d / se
+        thr = _two_groups(res)
+        got = [0] * BEACON_BITS
+        for k, x in enumerate(res):
+            got[BEACON_ORDER[k]] = int(x > thr)  # more outcomes 0 = turned like bit 1
+        heard = bits_time(got)
+        agree = sum(a == b for a, b in zip(got, bits, strict=True))
+        if kind == "send":
+            verdict = ("the beacon got through now" if z > CONTROL_SIGMA
+                       else "the beacon did NOT get through now: step 4 says nothing")
+        else:
+            what = "message from the future" if kind == "before" else "echo"
+            verdict = (f"{what} NOT seen" if abs(z) <= CONTROL_SIGMA
+                       else "DIFFERENCE: check the order of the jobs on the server and the chip's drift first")
+        lines.append(f"  q{r}: P(0) bit 1 minus bit 0 {d:+.4f} +- {se:.4f} ({z:+.1f} errors; drift removed {trend:+.4f} "
+                     f"over the run, shot noise alone +- {se_shot:.4f}): {verdict}")
+        lines.append(f"      decoded blind: {utc(heard)} ({''.join(map(str, got))}, as text {from_bits(got)!r}); "
+                     f"{agree} of {BEACON_BITS} bits as in {utc(t)}")
+        metrics["receivers"][f"q{r}"] = {"diff": d, "se": se, "se_shot": se_shot, "sigma": z, "trend": trend,
+                                         "decoded_time": heard, "decoded_bits": got, "agree": agree}
     return lines, metrics

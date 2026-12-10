@@ -56,8 +56,19 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "whisper":
-            if args.decoder and not args.message:
-                raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
+            if sum(map(bool, (args.message, args.controls, args.beacon))) > 1:
+                raise ValueError("--message, --controls and --beacon are runs of their own: give one of them")
+            if args.decoder and not (args.message or args.beacon):
+                raise ValueError("--decoder goes with --message or --beacon; without them whisper runs the calibration")
+            if bool(args.at) != bool(args.beacon):
+                raise ValueError("--beacon needs --at (the time it carries, e.g. 2026-12-11T02:00:00Z) and --at needs "
+                                 "--beacon")
+            if args.controls:
+                return X.whisper_controls()
+            if args.beacon:
+                if not args.decoder:
+                    raise ValueError("--beacon needs --decoder (near vs none, from the calibration)")
+                return X.whisper_beacon(args.beacon, _utc_seconds(args.at), _decoder(args.decoder))
             return X.whisper(args.message, _decoder(args.decoder) if args.decoder else None)
         case "fdnc":
             if args.copies is not None and not args.twirl:
@@ -304,6 +315,17 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     return 0
 
 
+def _utc_seconds(text: str) -> int:
+    from datetime import datetime, timezone
+
+    t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"--at {text!r} needs a time zone, e.g. 2026-12-11T02:00:00Z")
+    if t.microsecond:
+        raise ValueError("--at is whole seconds")
+    return int(t.astimezone(timezone.utc).timestamp())
+
+
 def _decoder(text: str) -> dict[int, float]:
     """'1:120.5,6:-31' -> {1: 120.5, 6: -31.0}: decoder angle in degrees per receiver qubit."""
     out = {}
@@ -321,7 +343,8 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     try:
         data = json.loads(path.read_text())
         meta = data.get("meta", {})
-        if data.get("experiment") not in ("whisper", "whisper-cal") or "whisper" not in meta:
+        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls",
+                                           *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS)) or "whisper" not in meta):
             raise ValueError(f"{path.name} is not a whisper run")
         if len(data["counts"]) != len(meta.get("circuits", [])):
             raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(meta.get('circuits', []))} circuits")
@@ -333,6 +356,10 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
     if data["experiment"] == "whisper-cal":
         lines, _ = W.analyze_calibration(data["counts"])
+    elif data["experiment"] == "whisper-controls":
+        lines, _ = W.analyze_controls(data["counts"])
+    elif data["experiment"].startswith("whisper-beacon-"):
+        lines, _ = W.analyze_beacon(data["counts"], meta["beacon"]["time"], meta["beacon"]["kind"])
     else:
         shots = None
         if data.get("shots") and all("bits_b64" in s for s in data["shots"]):
@@ -496,6 +523,12 @@ def parser() -> argparse.ArgumentParser:
                              "the calibration)")
     wh.add_argument("--message", help="ASCII text to send, one circuit per bit; needs --decoder")
     wh.add_argument("--decoder", help="decoder angle per receiver from the calibration, e.g. 1:120.5,6:-31")
+    wh.add_argument("--controls", action="store_true",
+                    help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
+    wh.add_argument("--beacon", choices=W.BEACON_KINDS,
+                    help="step 4: listen before the time --at, send that time at that time, listen after; "
+                         "needs --at and --decoder (near vs none)")
+    wh.add_argument("--at", help="the beacon's time, UTC, e.g. 2026-12-11T02:00:00Z")
     wh.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f = sub.add_parser("fdnc", parents=[common],
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")

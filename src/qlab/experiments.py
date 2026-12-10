@@ -268,3 +268,52 @@ def whisper(message: str | None = None, decoder: dict[int, float] | None = None)
     return Experiment("whisper", circuits, analyze_msg, shots=8192, memory=True, save_shots=True, transpile=transpile,
                       meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "bits": bits,
                             "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
+
+
+def whisper_controls() -> Experiment:
+    """Step 3 of whisper: the hearing map of the chip, a whisper to the past, a whisper through entanglement."""
+    circuits = W.controls_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_controls([r.counts for r in ex.results])
+        return Report("Whisper, step 3: who hears whom, and what must not get through", lines, metrics)
+
+    return Experiment("whisper-controls", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(len(W.ALL))),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR,
+                                        "bell": [W.NEAR, W.BELL_HELPER, W.BELL_FAR_END]},
+                            "circuits": [qc.name for qc in circuits],
+                            "counts_format": "past (first 4): bit 0 = q3 (measured last), bits 1, 2 = q1, q6; "
+                                             "map (next 22, reference, q0..q8, reference): bit q = qubit q, bit 9 = the "
+                                             "measured qubit's mid-circuit outcome; bell (last 6): bit 0 = sender, "
+                                             "bit 1 = q0, bit 2 = q1"})
+
+
+def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
+    """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
+    import time as _time
+
+    now = _time.time() if now is None else now
+    if kind == "before" and now >= at:
+        raise ValueError(f"listening before the beacon must happen before {W.utc(at)}; it is too late")
+    if kind in ("send", "after") and now < at:
+        raise ValueError(f"the beacon carries {W.utc(at)}: '{kind}' runs at that time or later, not before")
+    if set(decoder) != set(W.RECEIVERS):
+        raise ValueError("the beacon needs the decoder angle of every receiver, from the calibration (near vs none)")
+    circuits = W.beacon_plan(kind, at, decoder)
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_beacon([r.counts for r in ex.results], at, kind)
+        return Report("Whisper, step 4: a beacon with the time", lines, metrics)
+
+    return Experiment(f"whisper-beacon-{kind}", circuits, analyze, shots=8192,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},
+                            "beacon": {"kind": kind, "time": at, "utc": W.utc(at), "order": list(W.BEACON_ORDER),
+                                       "bits": W.time_bits(at)},
+                            "circuits": [qc.name for qc in circuits],
+                            "decoder_deg": {f"q{r}": a for r, a in decoder.items()},
+                            "counts_format": "classical bit 0 = q3's mid-circuit outcome (send, bit 1 only), bits 1, 2 "
+                                             "= receivers q1, q6"})
