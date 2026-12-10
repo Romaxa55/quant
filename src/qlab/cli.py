@@ -56,6 +56,8 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "whisper":
+            if args.decoder and not args.message:
+                raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
             return X.whisper(args.message, _decoder(args.decoder) if args.decoder else None)
         case "fdnc":
             if args.copies is not None and not args.twirl:
@@ -172,8 +174,8 @@ def cmd_experiment(args) -> int:
         else:
             min_q = max(qc.num_qubits for qc in exp.circuits)
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
-            # QI emulators return each qubit's last measurement instead of the classical bits: fdnc and phone read
-            # mid-circuit outcomes or roles mapped to other bits, so both would come out wrong there.
+            # QI emulators return each qubit's last measurement instead of the classical bits: fdnc, phone and whisper
+            # read mid-circuit outcomes or roles mapped to other bits, so all three would come out wrong there.
             if ("triple" in exp.meta or "layout" in exp.meta or "whisper" in exp.meta) and args.target.startswith("qi:") \
                     and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "

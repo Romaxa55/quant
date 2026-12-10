@@ -27,6 +27,7 @@ NEAR, FAR = 3, 5
 SENDERS = {"none": None, "near": NEAR, "far": FAR}
 WIDTH = max(*RECEIVERS, NEAR, FAR) + 1
 CAL_BASES = {"x": 0.0, "y": 90.0}
+CHANNEL_SIGMA = 5.0  # rule 3: balanced error per shot below 1/2 by more than this many standard errors
 
 
 def check_layout(edges: Sequence[tuple[int, int]] | None) -> None:
@@ -170,17 +171,30 @@ def analyze_message(counts: Sequence[dict[str, int]], sent: Sequence[int],
     """Decode each receiver blind (majority of its shots per circuit), then compare with what was sent."""
     if len(counts) != len(sent):
         raise ValueError(f"{len(counts)} circuits for {len(sent)} bits")
+    if set(sent) != {0, 1}:
+        raise ValueError("the message needs both bit values to measure the channel")
     lines, metrics = [], {"receivers": {}}
     for r in RECEIVERS:
         ps = [p0(c, r) for c in counts]
         got = [int(p > 0.5) for p, _ in ps]
-        wrong_shots = sum(round((1 - p) * n) if b else round(p * n) for (p, n), b in zip(ps, sent, strict=True))
-        total = sum(n for _, n in ps)
-        ber = wrong_shots / total
         errors = sum(g != b for g, b in zip(got, sent, strict=True))
+        # Error per shot balanced over the two bit values: pooling all shots would weigh them by their share in the
+        # message, and a receiver that hears nothing (P0 the same for both bits, but not 1/2) would look like a channel.
+        wrong = {b: sum(round((1 - p) * n) if b else round(p * n) for (p, n), x in zip(ps, sent, strict=True) if x == b)
+                 for b in (0, 1)}
+        shots_b = {b: sum(n for (_, n), x in zip(ps, sent, strict=True) if x == b) for b in (0, 1)}
+        e = {b: wrong[b] / shots_b[b] for b in (0, 1)}
+        ber = (e[0] + e[1]) / 2
+        se = 0.5 * math.sqrt(sum(e[b] * (1 - e[b]) / shots_b[b] for b in (0, 1)))
+        z = (0.5 - ber) / se if se > 0 else math.nan
         lines.append(f"Receiver q{r}: decoded {from_bits(got)!r}; {errors} of {len(sent)} bits wrong after the "
-                     f"majority of each circuit's shots; error per shot {ber:.4f} +- {math.sqrt(ber * (1 - ber) / total):.4f}")
-        m = {"decoded": from_bits(got), "bit_errors": errors, "error_per_shot": ber, "shots": total}
+                     f"majority of each circuit's shots")
+        lines.append(f"  error per shot, balanced over the two bit values: {ber:.4f} +- {se:.4f} "
+                     f"(bit 0: {e[0]:.4f}, bit 1: {e[1]:.4f}); channel "
+                     + (f"shown ({z:.1f} standard errors below 1/2)" if z > CHANNEL_SIGMA
+                        else f"not shown ({z:.1f} standard errors below 1/2, needs > {CHANNEL_SIGMA})"))
+        m = {"decoded": from_bits(got), "bit_errors": errors, "error_per_shot": ber, "error_per_shot_se": se,
+             "error_bit0": e[0], "error_bit1": e[1], "channel_sigma": z, "shots": shots_b[0] + shots_b[1]}
         if shots is not None:
             j = 1 + RECEIVERS.index(r)
             single = [1 - _bit(s[0], j) for s in shots]
