@@ -226,6 +226,7 @@ PAST_SENDERS = {"none": None, "q3": NEAR}
 BASES3 = {"x": 0.0, "y": 90.0, "z": None}
 CONTROL_SIGMA = 5.0
 PAST_NORM = 5.36  # two components: sqrt((dx/sx)^2 + (dy/sy)^2) above this is as rare as one component above 5 sigma
+PAST_MIN = 0.1  # and the vector must move by more than this: a real future signal like the whisper turn moves it ~1.8
 CONTROLS_BATCH = 4  # batches of 4 circuits: every compared pair (x/y, bit 0/1, ABBA) stays inside one batch
 SPECIFIC_DEG = 15.0  # a pair is specific if its turn is off the receiver's median by more than this and CONTROL_SIGMA
 DRIFT_DEG = 7.5  # receivers whose reference drifts more than this over the map are not judged
@@ -353,15 +354,15 @@ def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]
             comp.append(((q1_ + q2_) / 2 - (n1 + n2) / 2,
                          max(math.sqrt(s1 ** 2 + t1 ** 2 + t2 ** 2 + s2 ** 2) / 2, 1e-6)))
         (dx, sx), (dy, sy) = comp
-        z = math.hypot(dx / sx, dy / sy)
+        z, d = math.hypot(dx / sx, dy / sy), math.hypot(dx, dy)
         if r == RECEIVERS[0]:
-            verdict = ("signal from the future NOT seen" if z <= PAST_NORM
+            verdict = ("signal from the future NOT seen" if z <= PAST_NORM or d <= PAST_MIN
                        else "DIFFERENCE: check the server's ordering first")
         else:
             verdict = "descriptive (the rule judges q1; q6 drifts between circuits)"
         lines.append(f"  q{r}: q3 measured later minus nothing later: dX {dx:+.4f} +- {sx:.4f}, dY {dy:+.4f} +- {sy:.4f}, "
-                     f"norm {z:.1f} (rule: {PAST_NORM}): {verdict}")
-        metrics["past"][f"q{r}"] = {"dx": dx, "dy": dy, "dx_se": sx, "dy_se": sy, "norm": z}
+                     f"norm {z:.1f}, |d| {d:.4f} (rule: norm > {PAST_NORM} and |d| > {PAST_MIN}): {verdict}")
+        metrics["past"][f"q{r}"] = {"dx": dx, "dy": dy, "dx_se": sx, "dy_se": sy, "norm": z, "d": d}
 
     w = len(ALL) + 1
     vec: dict[tuple[object, int], Vector] = {}

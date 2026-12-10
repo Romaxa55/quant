@@ -187,6 +187,32 @@ def test_controls_on_an_ideal_chip_nothing_gets_through_and_the_map_is_flat():
     assert m["drifting"] == []
 
 
+def _past(e_none: float, e_q3: float, n: int = 10 ** 6) -> list[dict[str, int]]:
+    """the 8 past circuits with q1's <X> given (none, q3, q3, none) and <Y> = 0; q3 and q6 read 0."""
+    def c(e):
+        ones = round(n * (1 - e) / 2)
+        return {"000": n - ones, "010": ones}
+    return [c(e_none), c(e_q3), c(e_q3), c(e_none)] + [c(0.0)] * 4
+
+
+def test_the_past_rule_needs_both_many_errors_and_a_real_move():
+    counts = _controls_counts()
+    lines, m = W.analyze_controls(_past(0.95, 0.97) + counts[8:])
+    assert m["past"]["q1"]["norm"] > 5 * W.PAST_NORM and m["past"]["q1"]["d"] < W.PAST_MIN
+    assert any(line.startswith("  q1:") and "NOT seen" in line for line in lines)
+    lines, m = W.analyze_controls(_past(0.95, 0.6) + counts[8:])
+    assert m["past"]["q1"]["d"] == pytest.approx(0.35, abs=0.01)
+    assert any(line.startswith("  q1:") and "DIFFERENCE" in line for line in lines)
+
+
+def test_every_target_takes_max_batch():
+    import inspect
+
+    from qlab import backends as B
+    for cls in (B.IBMTarget, B.BackendTarget):
+        assert "max_batch" in inspect.signature(cls.run).parameters, cls.__name__
+
+
 def test_the_map_finds_a_pair_that_hears_more_than_the_rest():
     _, m = W.analyze_controls(_controls_counts({(3, 1): 25.0}))
     assert m["map"]["q3->q1"]["turn_deg"] == pytest.approx(25, abs=3)
@@ -320,3 +346,22 @@ def test_beacon_guards_and_cli(tmp_path, capsys):
                                "counts": counts, "meta": bad}))
     assert main(["whisper", "--from-run", str(run)]) == 2
     assert "another bit order" in capsys.readouterr().err
+
+
+def test_from_run_of_controls_refuses_other_circuits(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    exp = X.whisper_controls()
+    counts = _controls_counts()
+    run = tmp_path / "controls.json"
+    run.write_text(json.dumps({"experiment": "whisper-controls", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": exp.meta}))
+    assert main(["whisper", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_controls(counts)[0]
+    names = exp.meta["circuits"]
+    run.write_text(json.dumps({"experiment": "whisper-controls", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": dict(exp.meta, circuits=names[1:] + names[:1])}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    assert "other circuits" in capsys.readouterr().err

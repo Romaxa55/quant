@@ -311,7 +311,8 @@ class IBMTarget:
 
     def run(self, circuits: Sequence[QuantumCircuit], shots: int, *, memory: bool = False,
             tags: Sequence[str] = (), on_submit: OnSubmit | None = None,
-            transpile_options: dict | None = None) -> Execution:
+            transpile_options: dict | None = None, max_batch: int | None = None) -> Execution:
+        """max_batch is accepted for a common signature and ignored: all PUBs go to IBM as one job."""
         from qiskit_ibm_runtime import SamplerV2
 
         isa = _transpile(circuits, self.backend, transpile_options)

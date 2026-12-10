@@ -358,6 +358,9 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     if data["experiment"] == "whisper-cal":
         lines, _ = W.analyze_calibration(data["counts"])
     elif data["experiment"] == "whisper-controls":
+        if meta.get("circuits") != [qc.name for qc in W.controls_plan()]:
+            print(f"error: {path.name} was built with other circuits or another order than this code", file=sys.stderr)
+            return 2
         lines, _ = W.analyze_controls(data["counts"])
     elif data["experiment"].startswith("whisper-beacon-"):
         b = meta["beacon"]
