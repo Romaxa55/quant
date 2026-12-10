@@ -7,6 +7,7 @@ import pytest
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.transpiler import generate_preset_pass_manager
 
+from qlab import backends as B
 from qlab import experiments as X
 from qlab import fdnc as F
 from qlab.backends import make_target
@@ -436,6 +437,62 @@ def test_only_transient_errors_are_retried(monkeypatch):
         t._wait(Job([Status(401)]), "7", ["7"])
     with pytest.raises(B.TargetError):
         t._wait(Job([OSError()] * B.RESULT_RETRIES), "7", ["7"])
+
+
+class _GoesOffline:
+    """A Tuna-9 stand-in that accepts `accept` batches and then goes offline, as in the sixth run."""
+
+    name, num_qubits = "Tuna-9", 9
+
+    def __init__(self, accept):
+        from qiskit_aer import AerSimulator
+
+        self.sim, self.accept, self.calls = AerSimulator(), accept, 0
+
+    def run(self, part, **opts):
+        self.calls += 1
+        if self.calls > self.accept:
+            raise RuntimeError("Tuna-9 is offline, jobs can't be submitted")
+        job = self.sim.run(part, **opts)
+        job.batch_job_id = 994745 + self.calls
+        return job
+
+
+def test_backend_going_offline_between_batches_gives_the_resume_hint(monkeypatch, capsys):
+    from qlab import cli
+
+    monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
+    circuits = X.chsh().circuits
+    with pytest.raises(B.TargetError, match=r"batch 2 of 2 to Tuna-9: RuntimeError: Tuna-9 is offline.*"
+                                            r"submitted so far: 994746 \(resume with --qi-batches\)"):
+        B.BackendTarget("qi:Tuna-9", _GoesOffline(1), is_hardware=True, max_circuits=2).run(circuits, 100)
+    with pytest.raises(B.TargetError, match="batch 1 of 2") as first:
+        B.BackendTarget("qi:Tuna-9", _GoesOffline(0), is_hardware=True, max_circuits=2).run(circuits, 100)
+    assert "submitted so far" not in str(first.value)
+
+    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
+        spec, _GoesOffline(1), is_hardware=True, max_circuits=2))
+    assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100"]) == 2
+    err = capsys.readouterr().err
+    assert "Tuna-9 is offline" in err and "submitted so far: 994746 (resume with --qi-batches)" in err
+
+
+def test_resume_that_fails_again_lists_the_earlier_batches_too(monkeypatch, capsys):
+    from qlab import cli
+
+    monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
+    circuits = X.chsh().circuits
+    done = {qc.name: B.RunResult({"00": 100}, None) for qc in circuits[:2]}
+    monkeypatch.setattr(cli, "qi_circuit_files", lambda *a, **k: {})
+    monkeypatch.setattr(cli, "fetch_qi_batches", lambda *a, **k: B.QIFetch(done, [], [], dict.fromkeys(done, 994700)))
+    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
+        spec, _GoesOffline(0), is_hardware=True, max_circuits=2))
+    assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]) == 2
+    assert "submitted so far: 994700 (resume with --qi-batches)" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
+        spec, _GoesOffline(1), is_hardware=True, max_circuits=1))
+    assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]) == 2
+    assert "submitted so far: 994700,994746 (resume with --qi-batches)" in capsys.readouterr().err
 
 
 def test_run_without_per_shot_data_is_still_saved(tmp_path, monkeypatch):

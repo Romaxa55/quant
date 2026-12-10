@@ -242,7 +242,7 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     is_hw = target.is_hardware
     if missing:
         new = target.run(missing, shots, memory=exp.memory, tags=[exp.name, *exp.tags], on_submit=on_submit,
-                         transpile_options=exp.transpile)
+                         transpile_options=exp.transpile, earlier_batches=job_ids)
         found.update({qc.name: r for qc, r in zip(missing, new.results, strict=True)})
         job_ids += new.job_ids
     shot_counts = {r.shots for r in found.values()}
