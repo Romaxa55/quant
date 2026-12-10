@@ -282,7 +282,11 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if data.get("note"):
+        print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
+    if data["meta"].get("layout"):
+        print("Layout: " + ", ".join(f"{r}=q{q}" for r, q in data["meta"]["layout"].items()))
     _, lines, _ = P.analyze_counts(data["counts"], data["meta"].get("phases", P.PHASES))
     print("\n".join(lines))
     return 0

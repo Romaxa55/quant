@@ -174,6 +174,12 @@ def test_from_run_reanalyses_saved_counts_offline(tmp_path, capsys):
     assert main(["phone", "--from-run", str(run), "-t", "qi:Tuna-9"]) == 0  # the target is never contacted
     out = capsys.readouterr().out
     assert out.splitlines()[1:] == P.analyze_counts(counts)[1]
+    run.write_text(json.dumps({"experiment": "phone", "counts": counts, "note": "partial", "meta": {
+        "circuits": names, "layout": dict(zip(P.ROLES, P.DEFAULT_LAYOUT, strict=True))}}))
+    assert main(["phone", "--from-run", str(run)]) == 0
+    got = capsys.readouterr()
+    assert "carries a note: partial" in got.err and got.out.splitlines()[1].startswith("Layout: Q=q1, R=q6")
+    assert got.out.splitlines()[2:] == P.analyze_counts(counts)[1]
     run.write_text(json.dumps({"experiment": "fdnc", "counts": counts, "meta": {"circuits": names}}))
     assert main(["phone", "--from-run", str(run)]) == 2
     assert "not a run of these phone circuits" in capsys.readouterr().err
