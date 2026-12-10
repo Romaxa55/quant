@@ -255,17 +255,23 @@ def test_phase_robust_bound_is_printed_rounded_down(monkeypatch):
 def test_circuits_keep_every_cz_on_pinned_tuna9_qubits():
     pm = generate_preset_pass_manager(backend=tuna9(), seed_transpiler=7, **F.transpile_options(TRIPLE))
     a, m, b = TRIPLE
-    for s in F.plan((1, 2)) + F.plan((1, 2), preps=((0, 0), (0, 1)), phase_bell=True):
+    plans = (F.plan((1, 2)) + F.plan((1, 2), preps=((0, 0), (0, 1)), phase_bell=True)
+             + F.plan((1, 2), variants=("mediated-barrier", "mid-only"), preps=((0, 0), (0, 1)), phase_bell=True))
+    for s in plans:
         isa = pm.run(F.circuit(s, TRIPLE))
         assert "reset" not in isa.count_ops()
+        ops = [(inst.operation.name, {isa.find_bit(q).index for q in inst.qubits}) for inst in isa.data]
         if s.mediated:
-            # bellp-mediated: a barrier on the target sits between CZ(M,B) and M's measurement; nowhere else
-            ops = [(inst.operation.name, {isa.find_bit(q).index for q in inst.qubits}) for inst in isa.data]
+            # bellp-mediated, mediated-barrier: a barrier on the target between CZ(M,B) and M's measurement
             for r in range(s.rounds):
                 last_cz = [i for i, (n, qs) in enumerate(ops) if n == "cz" and qs == {m, b}][r]
                 meas = [i for i, (n, qs) in enumerate(ops) if n == "measure" and qs == {m}][r]
                 fenced = any(n == "barrier" and b in qs for n, qs in ops[last_cz + 1:meas])
-                assert fenced == (s.variant == "bellp-mediated"), s.name
+                assert fenced == s.barrier_before_mid, s.name
+        if s.variant == "mid-only":
+            # B's preparation is fenced off from M's first measurement, as in the witness
+            meas = [i for i, (n, qs) in enumerate(ops) if n == "measure" and qs == {m}]
+            assert len(meas) == s.rounds and any(n == "barrier" and b in qs for n, qs in ops[:meas[0]]), s.name
         czs = [tuple(sorted(isa.find_bit(q).index for q in inst.qubits))
                for inst in isa.data if inst.operation.name == "cz"]
         if s.mediated:
@@ -660,7 +666,7 @@ def test_from_run_with_preparations_notes_a_choice_made_at_reanalysis(tmp_path, 
 
 
 @pytest.mark.parametrize("name", ["20261206-053653-fdnc_4-2-5-qi_Tuna-9.json", "20261206-120303-fdnc_6-3-1-qi_Tuna-9.json",
-                                  "20261206-135438-fdnc_4-2-5-qi_Tuna-9.json"])
+                                  "20261206-135438-fdnc_4-2-5-qi_Tuna-9.json", "20261209-195956-fdnc_4-2-5-qi_Tuna-9.json"])
 def test_saved_runs_keep_their_circuit_order(name):
     """The resume and provenance checks rebuild a run's circuits from its options: the plan must not move."""
     import json
@@ -669,7 +675,8 @@ def test_saved_runs_keep_their_circuit_order(name):
     sets = [F.setting_from_name(n) for n in meta["settings"]]
     rounds = sorted({s.rounds for s in sets if s.variant in F.WITNESSES})
     preps = F.parse_preps(",".join(meta["preps"])) if "preps" in meta else F.SIGNS
-    assert [s.name for s in F.plan(rounds, preps=preps, phase_bell="bell" in meta)] == meta["settings"]
+    variants = ("mediated", "mediated-barrier") if "witness" in meta else F.VARIANTS  # the fourth run: --mid-barrier
+    assert [s.name for s in F.plan(rounds, variants, preps=preps, phase_bell="bell" in meta)] == meta["settings"]
 
 
 def test_mid_barrier_plan_and_circuits():
@@ -942,12 +949,15 @@ def test_mid_only_plan_and_circuits():
         # the same circuit as the barrier witness, minus its gates: same preparation, barriers and measurements
         assert ops == _drop_gates(F.build_ops(F.Setting("mediated-barrier", k, sa, sb), TRIPLE))
         assert ops[-2:] == [("mz", a, k), ("mx", b, k + 1)]
-    with pytest.raises(ValueError, match="next to one"):
-        F.plan((1, 2), variants=("mid-only",), bell=False)
-    with pytest.raises(ValueError, match="next to one"):
-        F.plan((1, 2), variants=("direct", "mid-only"))
+    for variants in (("mid-only",), ("direct", "mid-only"), ("mediated", "mid-only")):
+        with pytest.raises(ValueError, match="next to it"):
+            F.plan((1, 2), variants=variants, preps=A0, phase_bell=True)
+    with pytest.raises(ValueError, match="A=|0>"):
+        F.plan((1, 2), variants=("mediated-barrier", "mid-only"), phase_bell=True)  # all four preparations
+    with pytest.raises(ValueError, match="A=|0>"):
+        X.fdnc(TRIPLE, [1, 2], phase_bell=True, mid_only=True)
     with pytest.raises(ValueError, match="needs --phase-robust-bell"):
-        X.fdnc(TRIPLE, [1, 2], mid_only=True)
+        X.fdnc(TRIPLE, [1, 2], preps=A0, mid_only=True)
     with pytest.raises(ValueError, match="pick one"):
         X.fdnc(TRIPLE, [1, 2], phase_bell=True, mid_barrier=True, mid_only=True)
     exp = X.fdnc(TRIPLE, [1, 2, 4, 8], preps=A0, phase_bell=True, mid_only=True)
@@ -1009,7 +1019,8 @@ def test_mid_only_run_on_the_noise_model():
     assert any(line.startswith("EXCESS") for line in res.lines)
     assert res.metrics["mid_only_check"]["outcome"] == "not detected"
     assert res.metrics["gate_check"]["outcome"] == "gate adds" and res.metrics["gate_check"]["lower95"] > 0
-    assert "  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%)" in res.lines
+    assert ("  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%); the gates or "
+            "the time they take") in res.lines
 
     # the same event in both: it needs no gate
     both = _joint_flips(sets, _joint_flips(sets, base, "mediated-barrier", 0.003, seed=4), "mid-only", 0.003, seed=5)
@@ -1057,6 +1068,16 @@ def test_flagged_mid_only_blocks_its_reading_and_the_gate_check_not_the_verdict(
                for line in res.lines)
     assert res.metrics["gate_check"] == {"outcome": "not applicable", "why": "no fit of mid-only"}
 
+    # no-gate circuits that do not match their preparations (e.g. swapped bits) block the reading too
+    bits = [arr.copy() for arr in F.simulate(sets, TRIPLE, TUNA_LIKE, 8_000, seed=2)]
+    for i, s in enumerate(sets):
+        if s.variant == "spam":
+            bits[i][:, 2] ^= True
+    res = F.analyze(sets, bits, TRIPLE)
+    mo = res.metrics["mid_only_check"]
+    assert mo["outcome"] == "no reading" and any(f.startswith("no-gate outcomes barely match") for f in mo["flags"])
+    assert any(line.startswith("NO VERDICT: no-gate outcomes") for line in res.lines)
+
 
 def test_mid_only_on_the_command_line(capsys):
     from qlab import cli
@@ -1074,4 +1095,52 @@ def test_mid_only_on_the_command_line(capsys):
     assert cli.main(["fdnc", "--from-run", str(saved), "--mid-only"]) == 2
     assert "needs --phase-robust-bell" in capsys.readouterr().err
     assert cli.main(["fdnc", "--from-run", str(saved), "--mid-only", "--phase-robust-bell"]) == 2
+    assert "needs A=|0> preparations" in capsys.readouterr().err
+    assert cli.main(["fdnc", "--from-run", str(saved), "--mid-only", "--phase-robust-bell", "--preps", "0+,0-"]) == 2
     assert "choose the circuits of a new run" in capsys.readouterr().err
+
+
+def _mid_only_lines(lam, se, med=(0.0, 1.0), flags=()):
+    """_mid_only_check on bare numbers (binary-exact, so sigma lands exactly on a threshold)."""
+    from types import SimpleNamespace as NS
+
+    variants = {"mid-only": NS(lam=lam, lam_se=se), "mediated-barrier": NS(lam=med[0], lam_se=med[1])}
+    lines, metrics = [], {}
+    F._mid_only_check(variants, "mediated-barrier", list(flags), [], lines, metrics)
+    return lines, metrics
+
+
+@pytest.mark.parametrize("lam, outcome", [
+    (0.7499, "not detected"), (0.75, "hint"), (1.2499, "hint"), (1.25, "excess"),  # se 0.25: 3 and 5 sigma
+    (-0.75, "not detected"), (-0.7501, "no reading"),  # below zero by more than 3 sigma is a flag
+])
+def test_mid_only_reading_thresholds(lam, outcome):
+    lines, metrics = _mid_only_lines(lam, 0.25)
+    assert metrics["mid_only_check"]["outcome"] == outcome
+    if outcome == "no reading":
+        assert metrics["mid_only_check"]["flags"] == ["mid-only: lam is -3.0 sigma below zero, which independent "
+                                                      "faults cannot do"]
+        assert metrics["gate_check"] == {"outcome": "not applicable", "why": "mid-only is flagged"}
+    if outcome == "hint":
+        assert lines[0].endswith(f"HINT ({F._sigma(lam / 0.25)} sigma), not a result")
+
+
+def test_gate_check_interval_is_two_sided_95():
+    # d = 0.9, se = hypot(0.3, 0.4) = 0.5: outside a one-sided 95% interval (1.645 se = 0.82) but inside 1.96 se
+    lines, metrics = _mid_only_lines(0.0, 0.4, med=(0.9, 0.3))
+    gate = metrics["gate_check"]
+    assert gate["outcome"] == "not resolved" and gate["lower95"] == -0.07999 and gate["upper95"] == 1.87999
+    assert "Gate check: lam(mediated-barrier) - lam(mid-only) = +0.90000, 95% [-0.07999, 1.87999]" in lines
+    assert _mid_only_lines(0.0, 0.4, med=(1.0, 0.3))[1]["gate_check"]["outcome"] == "gate adds"
+    assert _mid_only_lines(1.0, 0.4, med=(0.0, 0.3))[1]["gate_check"]["outcome"] == "measurement alone more"
+    assert _mid_only_lines(0.0, 0.4, med=(1.0, 0.3), flags=["x"])[1]["gate_check"]["why"] == "the verdict is flagged"
+
+
+def test_gate_check_decides_on_five_decimals():
+    """A lower bound of +0.000086 must read as gate adds: four decimals would print 0.0000 and lose it."""
+    se = 0.0001 / F.Z95  # d - 1.96 se = d - 0.0001
+    lines, metrics = _mid_only_lines(0.0, se / math.sqrt(2), med=(0.000186, se / math.sqrt(2)))
+    gate = metrics["gate_check"]
+    assert gate["outcome"] == "gate adds" and gate["lower95"] == 0.00008
+    lines, metrics = _mid_only_lines(0.0, se / math.sqrt(2), med=(0.000105, se / math.sqrt(2)))
+    assert metrics["gate_check"]["outcome"] == "not resolved" and metrics["gate_check"]["lower95"] == 0.0

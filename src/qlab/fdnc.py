@@ -126,8 +126,10 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
         raise ValueError(f"variants must be among {WITNESSES}, got {bad or variants}")
     if "mediated-barrier" in variants and bell and not phase_bell:
         raise ValueError("mediated-barrier needs phase_bell: only the phase-robust Bell circuits have its barrier")
-    if "mid-only" in variants and not any(Setting(v, 1).mediated for v in variants):
-        raise ValueError("mid-only is compared with a mediated witness: run it next to one")
+    if "mid-only" in variants and "mediated-barrier" not in variants:
+        raise ValueError("mid-only is compared with mediated-barrier (the same barriers): run it next to it")
+    if "mid-only" in variants and any(sa for sa, _ in preps):
+        raise ValueError("mid-only needs A=|0> preparations (e.g. 0+,0-): with A=|1> the CX are not idle")
     out = [Setting("spam", 0, sa, sb) for sa, sb in preps]
     paired: set[str] = set()
     for v in variants:
@@ -707,6 +709,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
                  f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
     if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
         flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
+        mid_flags.append(flags[-1])
 
     variants: dict[str, Variant] = {}
     for name, target in (("direct", "M"), ("mediated", "B"), ("mediated-barrier", "B"), ("mid-only", "B")):
@@ -917,7 +920,8 @@ def _mid_only_check(variants: dict[str, Variant], primary: str, flags: list[str]
 
     mid-only measures M every round as the verdict's witness does, with no CX (see the module docstring). Its
     reading uses the verdict's thresholds and flags. The gate check is lam(verdict's witness) - lam(mid-only) with
-    its 95% interval (independent circuits), decided on the printed, outward-rounded bounds.
+    its 95% interval (independent circuits), decided on the printed, outward-rounded bounds; five decimals, so the
+    rounding moves the decision threshold by at most 1e-5.
     """
     mo, med = variants.get("mid-only"), variants.get(primary)
     head = "Measurement only (M measured every round, no CX)"
@@ -957,12 +961,13 @@ def _mid_only_check(variants: dict[str, Variant], primary: str, flags: list[str]
         lines.append(f"Gate check -> not applicable: {gate['why']}")
     else:
         d, se = med.lam - mo.lam, math.hypot(med.lam_se, mo.lam_se)
-        lo, hi = _down(d - Z95 * se, 4), _up(d + Z95 * se, 4)
+        lo, hi = _down(d - Z95 * se, 5), _up(d + Z95 * se, 5)
         gate.update(diff=d, diff_se=se, lower95=float(lo), upper95=float(hi))
-        lines.append(f"Gate check: lam({primary}) - lam(mid-only) = {d:+.4f}, 95% [{lo}, {hi}]")
+        lines.append(f"Gate check: lam({primary}) - lam(mid-only) = {d:+.5f}, 95% [{lo}, {hi}]")
         if float(lo) > 0:
             gate["outcome"] = "gate adds"
-            lines.append("  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%)")
+            lines.append("  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%); "
+                         "the gates or the time they take")
         elif float(hi) < 0:
             gate["outcome"] = "measurement alone more"
             lines.append("  -> measurement alone more: without the gates A and B correlate more (95%); "
