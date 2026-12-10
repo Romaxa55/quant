@@ -230,7 +230,7 @@ def phone(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Expe
 
     circuits = P.plan(layout, j)
     return Experiment(
-        "phone", circuits, analyze, shots=8192,
+        "phone", circuits, analyze, shots=8192, memory=True, save_shots=True,  # per-shot data: --qi-batches resumes
         tags=["layout=" + ",".join(map(str, layout))],
         transpile={"optimization_level": 1, "initial_layout": list(range(max(layout) + 1)), "routing_method": "none"},
         meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],

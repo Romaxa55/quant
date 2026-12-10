@@ -26,7 +26,7 @@ def test_ideal_protocol_moves_the_message_and_only_the_coherent_family_keeps_coh
         assert fams[name].transfer == 1 and fams[name].pop == 1
     coh = fams["coherent"]
     assert abs(coh.coherence) == pytest.approx(0.5, abs=0.01) and coh.fidelity == pytest.approx(1, abs=0.01)
-    assert [round(p, 1) for p in coh.parity] == [1.0, 0.5, -0.5, -1.0, -0.5, 0.5]  # cos(4 phi)
+    assert coh.parity == pytest.approx([math.cos(6 * phi) for phi in P.phases()], abs=0.03)
     for name in ("environment", "measured"):
         proj, se = P.along(fams[name], coh)
         assert abs(proj) < 4 * se
@@ -47,6 +47,53 @@ def test_coherence_is_read_at_any_phase():
         assert f.coherence_se == pytest.approx(math.sqrt(sum((1 - (0.6 * math.cos(P.FREQ * phi + theta)) ** 2)
                                                            * math.cos(P.FREQ * phi + theta) ** 2
                                                            for phi in P.phases()) / n) / len(P.phases()), rel=0.01)
+
+
+def _key(bits):
+    return "".join(str(b) for b in reversed(bits))  # role i = classical bit i, bit 0 rightmost
+
+
+def _exact(states, weights):
+    """Z-basis counts and the parities of plan() for a mixture of six-qubit pure states (role i = qubit i)."""
+    import numpy as np
+
+    def sigma(phi):
+        return np.array([[0, np.exp(-1j * phi)], [np.exp(1j * phi), 0]])
+
+    n = 10_000_000
+    z, pars = {}, []
+    for idx in range(64):
+        w = sum(wt * abs(s[idx]) ** 2 for s, wt in zip(states, weights, strict=True))
+        if w > 1e-12:
+            z[_key([(idx >> i) & 1 for i in range(6)])] = round(n * w)
+    for phi in P.phases():
+        op = np.array([[1]])
+        for role in reversed(P.MEASURED):  # most significant qubit first
+            op = np.kron(op, sigma(-phi if role == P.FLIPPED else phi))
+        p = sum(wt * (s.conj() @ op @ s).real for s, wt in zip(states, weights, strict=True))
+        pars.append({"000000": round(n * (1 + p) / 2), "000001": round(n * (1 - p) / 2)})
+    return z, pars
+
+
+def test_only_the_target_pair_counts_as_coherence():
+    """Mixtures with true fidelity 1/2 and no six-qubit entanglement: the old frequency-4 reading saw 0.61-0.75."""
+    import numpy as np
+
+    def vec(*strings):
+        v = np.zeros(64, complex)
+        for s in strings:
+            v[sum(b << i for i, b in enumerate(s))] = 1 / math.sqrt(len(strings))
+        return v
+
+    a, b = P.TARGET["phone"]
+    psi = vec(a, b)
+    for flip in ((4, 5), (0,)):  # X_M X_P (an X on M before the paper is written), X_Q
+        fa = tuple(x ^ (i in flip) for i, x in enumerate(a))
+        fb = tuple(x ^ (i in flip) for i, x in enumerate(b))
+        z, pars = _exact([psi, vec(fa, fb)], [0.5, 0.5])
+        f = P.family("coherent", z, pars)
+        assert abs(f.coherence) == pytest.approx(0.25, abs=1e-3)
+        assert f.fidelity == pytest.approx(0.5, abs=1e-3)
 
 
 def test_layout_must_be_coupled_and_distinct():

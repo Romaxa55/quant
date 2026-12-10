@@ -165,11 +165,13 @@ def cmd_experiment(args) -> int:
         else:
             min_q = max(qc.num_qubits for qc in exp.circuits)
             target = make_target(args.target, seed=args.seed, min_qubits=min_q)
-            mid = "triple" in exp.meta or "layout" in exp.meta  # both read mid-circuit measurements
-            if mid and args.target.startswith("qi:") and not target.is_hardware:
+            # QI emulators return each qubit's last measurement instead of the classical bits: fdnc and phone read
+            # mid-circuit outcomes or roles mapped to other bits, so both would come out wrong there.
+            if ("triple" in exp.meta or "layout" in exp.meta) and args.target.startswith("qi:") \
+                    and not target.is_hardware:
                 raise TargetError("Quantum Inspire emulators return each qubit's last measurement instead of the "
-                                  "classical bits (mid-circuit results are lost); "
-                                  "run fdnc on a QI QPU, ideal, or --stim")
+                                  "classical bits; run " + exp.name.split("_")[0] + " on a QI QPU or ideal"
+                                  + (", or --stim" if "triple" in exp.meta else ""))
             if "layout" in exp.meta:
                 cmap = getattr(target.backend, "coupling_map", None)
                 P.check_layout(list(exp.meta["layout"].values()), cmap.get_edges() if cmap is not None else None)
