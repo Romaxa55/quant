@@ -10,6 +10,7 @@ from qiskit import QuantumCircuit
 
 from qlab import circuits as C
 from qlab import fdnc as F
+from qlab import listen as L
 from qlab import phone as P
 from qlab import whisper as W
 from qlab.backends import Execution
@@ -268,3 +269,18 @@ def whisper(message: str | None = None, decoder: dict[int, float] | None = None)
     return Experiment("whisper", circuits, analyze_msg, shots=8192, memory=True, save_shots=True, transpile=transpile,
                       meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "bits": bits,
                             "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
+
+
+def listen() -> Experiment:
+    """Quantum microphone: Tuna-9's per-shot noise, phase-sensitive (Y) against blind (Z), all qubits and one alone."""
+    circuits = L.plan()
+
+    def analyze(ex: Execution) -> Report:
+        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
+        lines, metrics = L.analyze(shots)
+        return Report("Quantum microphone: what Tuna-9's noise sounds like", lines, metrics)
+
+    return Experiment("listen", circuits, analyze, shots=L.SHOTS, memory=True, save_shots=True,
+                      transpile={"optimization_level": 1, "initial_layout": list(L.ALL), "routing_method": "none"},
+                      meta={"circuits": [qc.name for qc in circuits], "kinds": list(L.KINDS), "copies": L.COPIES,
+                            "counts_format": "classical bit q = qubit q"})

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from qlab import experiments as X
 from qlab import fdnc as F
+from qlab import listen as L
 from qlab import phone as P
 from qlab import whisper as W
 from qlab.backends import (
@@ -55,6 +56,8 @@ def _build(args) -> X.Experiment:
             return X.qrng(args.bytes, args.qubits)
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
+        case "listen":
+            return X.listen()
         case "whisper":
             if args.decoder and not args.message:
                 raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
@@ -153,6 +156,8 @@ def cmd_experiment(args) -> int:
             return _phone_from_run(args, exp)
         if args.experiment == "whisper":
             return _whisper_from_run(args, exp)
+        if args.experiment == "listen":
+            return _listen_from_run(args, exp)
         return _fdnc_from_run(args)
     if args.draw:
         for qc in exp.circuits:
@@ -313,6 +318,28 @@ def _decoder(text: str) -> dict[int, float]:
             raise ValueError(f"--decoder {text!r}: expected qubit:degrees pairs, e.g. 1:120.5,6:-31")
         out[int(q)] = float(a)
     return out
+
+
+def _listen_from_run(args, exp: X.Experiment) -> int:
+    """Re-analyse a saved microphone run from its packed shots: no network."""
+    path = Path(args.from_run)
+    try:
+        data = json.loads(path.read_text())
+        names = data.get("meta", {}).get("circuits")
+        if data.get("experiment") != "listen" or names != [qc.name for qc in exp.circuits]:
+            raise ValueError(f"{path.name} is not a run of these microphone circuits")
+        if len(data.get("shots", [])) != len(names) or not all("bits_b64" in s for s in data["shots"]):
+            raise ValueError(f"{path.name} has no per-shot data for every circuit")
+        shots = [F.unpack(s) for s in data["shots"]]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if data.get("note"):
+        print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
+    print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
+    lines, _ = L.analyze(shots)
+    print("\n".join(lines))
+    return 0
 
 
 def _whisper_from_run(args, exp: X.Experiment) -> int:
@@ -491,6 +518,10 @@ def parser() -> argparse.ArgumentParser:
     ph.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
     ph.add_argument("--from-run", help="re-analyse a saved runs/*.json from its counts instead of running anything")
+    li = sub.add_parser("listen", parents=[common],
+                        help="quantum microphone: Tuna-9's per-shot noise, phase-sensitive against blind readout "
+                             "(12 circuits x 131072 shots)")
+    li.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     wh = sub.add_parser("whisper", parents=[common],
                         help="a message to qubits nobody touches, carried by measurement crosstalk (no --message: "
                              "the calibration)")
