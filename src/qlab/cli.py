@@ -126,6 +126,9 @@ def cmd_experiment(args) -> int:
     if args.job_id and args.target.split(":")[0] in ("qi", "noisy"):
         print("error: --job-id works only with IBM jobs", file=sys.stderr)
         return 2
+    if getattr(args, "shape", False) and not getattr(args, "from_run", None):
+        print("error: --shape re-analyses a saved run: use it with --from-run", file=sys.stderr)
+        return 2
     try:
         exp = _build(args)
     except ValueError as exc:
@@ -288,6 +291,16 @@ def _fdnc_from_run(args) -> int:
           + (f"; {note}" if note else "") + " ==")
     for line in res.lines:
         print(line)
+    if args.shape:
+        for v in ("mediated", "mediated-barrier", "mid-only"):
+            if any(s.variant == v for s in settings):
+                try:
+                    lines = F.growth_shape(settings, bits, v, window, preps=preps).lines
+                except ValueError as exc:
+                    lines = [f"Growth with k ({v}): not computed: {exc}"]
+                print()
+                for line in lines:
+                    print(line)
     if args.write_metrics:
         data["metrics"] = res.metrics
         data["analysis"] = {"use_rounds": rounds if args.use_rounds else None, "window": window, "note": note}
@@ -393,6 +406,9 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f.add_argument("--use-rounds", help="--from-run: use only these k of the witness, e.g. 1,2")
     f.add_argument("--write-metrics", action="store_true", help="--from-run: store the metrics in the run file")
+    f.add_argument("--shape", action="store_true",
+                   help="--from-run: also print how y_k grows with k for each witness whose target is B, k=0 from "
+                        "the spam circuits: line vs k^2 and the next-shot slope (exploratory, not in the metrics)")
     f.add_argument("--preps", help="witness preparations, e.g. 0+,0- (A=|0> only); default all four. With "
                                    "--from-run: analyse only these (a choice made at re-analysis is noted)")
     f.add_argument("--phase-robust-bell", action="store_true",
