@@ -36,6 +36,13 @@ Variants:
                With A=|0> and the target in an X eigenstate the two CX are logically idle (CX(A,M) does nothing,
                CX(M,B) only puts a phase on M), so M enters each measurement in the same state in both; what differs is
                the physical gates. A covariance here needs no gate at all, so it is not what the conjecture is about
+    twirled    mediated-barrier with Pauli twirling. Each instance puts random Paulis on A, M and B before each CX
+               cycle and their images through it after (the idle qubit gets the same Pauli twice), and a random
+               Pauli on A and on B before M's measurement window, undone after it; the ideal circuit is unchanged.
+               Averaged over instances every cycle acts as a Pauli channel, so the sign theorem (one_sided_faults,
+               location_term) also covers coherent errors of the gates and of idling. The covariance is taken over
+               the mixture of instances (_analyze_twirl); identical untwirled copies of mediated-barrier and spam
+               run next to it (plan_twirl). The Paulis follow from the circuit's name
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -54,7 +61,7 @@ from decimal import ROUND_DOWN, Decimal
 import numpy as np
 
 VARIANTS = ("mediated", "direct")  # witness variants of a default run
-WITNESSES = (*VARIANTS, "mediated-barrier", "mid-only")  # every witness variant
+WITNESSES = (*VARIANTS, "mediated-barrier", "mid-only", "twirled")  # every witness variant
 SIGNS = tuple(itertools.product((0, 1), repeat=2))
 BELL_PHASE_BASES = ("ZZ", "XX", "YY", "XY", "YX")
 MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
@@ -65,6 +72,7 @@ P_FLAG = 0.01  # goodness-of-fit / homogeneity p-value below which the result is
 # Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
 #           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
+#           ("pauli", q, "X" | "Y" | "Z") a twirl Pauli
 Op = tuple
 
 
@@ -75,21 +83,23 @@ class Setting:
     sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
     sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
     basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
+    instance: int = -1  # >= 0: one of several instances of the same setting (twirled; copies in a twirl run)
 
     @property
     def name(self) -> str:
         if self.variant.startswith("bell"):
             return f"fdnc-{self.variant}-{self.basis}"
-        return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}"
+        tail = f"-t{self.instance}" if self.instance >= 0 else ""
+        return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}{tail}"
 
     @property
     def mediated(self) -> bool:
-        return "mediated" in self.variant.split("-")
+        return "mediated" in self.variant.split("-") or self.variant == "twirled"
 
     @property
     def barrier_before_mid(self) -> bool:
         """A barrier between CX(M,B) and M's measurement keeps the target's last gate before M is read."""
-        return self.variant in ("bellp-mediated", "mediated-barrier")
+        return self.variant in ("bellp-mediated", "mediated-barrier", "twirled")
 
     @property
     def mid_measured(self) -> bool:
@@ -121,9 +131,10 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
     if len(rounds) < 2 or min(rounds) < 1:
         raise ValueError("need at least two round counts >= 1, e.g. 1,2 (the per-round weight is a slope; "
                          "k = 0 is a diagnostic and always included)")
-    bad = [v for v in variants if v not in WITNESSES]
+    bad = [v for v in variants if v not in WITNESSES or v == "twirled"]
     if bad or not variants:
-        raise ValueError(f"variants must be among {WITNESSES}, got {bad or variants}")
+        raise ValueError(f"variants must be among {tuple(w for w in WITNESSES if w != 'twirled')}, got "
+                         f"{bad or variants} (a twirled run is planned by plan_twirl, --twirl)")
     if "mediated-barrier" in variants and bell and not phase_bell:
         raise ValueError("mediated-barrier needs phase_bell: only the phase-robust Bell circuits have its barrier")
     if "mid-only" in variants and "mediated-barrier" not in variants:
@@ -144,6 +155,45 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
     if seed is not None:
         random.Random(seed).shuffle(out)
     return out
+
+
+TWIRL_MIN, COPIES_MIN = 8, 4  # instances per cell: the error of the mixture comes from their spread (jackknife)
+
+
+def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[Sequence[int]] = SIGNS,
+               seed: int | None = 2026) -> list[Setting]:
+    """A twirl run: the twirled witness (`twirl` random instances per k and preparation), identical untwirled copies
+    of mediated-barrier and of spam (`copies` each) and the phase-robust Bell circuits, shuffled together so that
+    drift between circuits hits every family alike."""
+    rounds = sorted(set(rounds))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    if len(preps) < 2 or any(p not in SIGNS for p in preps):
+        raise ValueError(f"need at least two distinct preparations among 0+,0-,1+,1-, got {preps}")
+    if len(rounds) < 2 or min(rounds) < 1:
+        raise ValueError("need at least two round counts >= 1, e.g. 1,2")
+    if twirl < TWIRL_MIN or copies < COPIES_MIN:
+        raise ValueError(f"need at least {TWIRL_MIN} twirl instances and {COPIES_MIN} copies per cell: the error "
+                         "of the mixture is estimated from their spread")
+    out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
+    out += [Setting("twirled", k, sa, sb, instance=t) for k in rounds for sa, sb in preps for t in range(twirl)]
+    out += [Setting("mediated-barrier", k, sa, sb, instance=t) for k in rounds for sa, sb in preps
+            for t in range(copies)]
+    out += [Setting("bellp-mediated", 1, basis=b) for b in BELL_PHASE_BASES]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
+def _image_through_cx(pc: str, pt: str) -> tuple[str, str]:
+    """Paulis (q_c, q_t) with CX (p_c x p_t) = (q_c x q_t) CX up to a phase."""
+    bits = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
+    name = {v: k for k, v in bits.items()}
+    (xc, zc), (xt, zt) = bits[pc], bits[pt]
+    return name[(xc, zc ^ zt)], name[(xt ^ xc, zt)]
+
+
+def _paulis(on: dict[int, str]) -> list[Op]:
+    return [("pauli", q, p) for q, p in on.items() if p != "I"]
 
 
 def check_triple(triple: Sequence[int], edges: Iterable[Sequence[int]] | None = None) -> tuple[int, int, int]:
@@ -183,9 +233,22 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
             o.append(("x", tgt))
         o.append(("h", tgt))
     o.append(("barrier", a, m, b))
+    rng = random.Random(f"fdnc-twirl:{s.name}") if s.variant == "twirled" else None
     for i in range(s.rounds):
         if s.variant == "mid-only":
             o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
+        elif rng is not None:
+            # Every cycle is twirled on all three qubits: random Paulis before it, their images through it after.
+            # The idle qubit gets the same Pauli twice. Barriers on both sides of the CX keep the transpiler from
+            # cancelling that pair and the server from running the idle qubit's first Pauli late, after the CX
+            # (QI runs an independent single-qubit gate as late as the next barrier allows).
+            for (c, t), idle in (((a, m), b), ((m, b), a)):
+                pc, pt, pi = rng.choice("IXYZ"), rng.choice("IXYZ"), rng.choice("IXYZ")
+                o += [*_paulis({c: pc, t: pt, idle: pi}), ("barrier", a, m, b), ("cx", c, t), ("barrier", a, m, b),
+                      *_paulis({**dict(zip((c, t), _image_through_cx(pc, pt))), idle: pi})]
+            pa, pb = rng.choice("IXYZ"), rng.choice("IXYZ")  # M's measurement window: A and B idle
+            o += [*_paulis({a: pa, b: pb}), ("barrier", a, m, b), ("mid", m, i), ("joint", a, b), ("barrier", a, m, b),
+                  *_paulis({a: pa, b: pb})]
         elif s.mediated:
             o += [("cx", a, m), ("cx", m, b)]
             if s.barrier_before_mid:
@@ -227,6 +290,8 @@ def circuit(s: Setting, triple: Sequence[int]):
             qc.measure(args[0], args[1])
         elif kind == "barrier":
             qc.barrier(*args)
+        elif kind == "pauli":
+            getattr(qc, args[1].lower())(args[0])
         elif kind != "joint":
             raise ValueError(f"unknown op {op}")
     return qc
@@ -267,6 +332,9 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
         if kind in ("x", "h"):
             add(kind.upper(), args)
             add("DEPOLARIZE1", args, noise.p1)
+        elif kind == "pauli":
+            add(args[1], args[:1])
+            add("DEPOLARIZE1", args[:1], noise.p1)
         elif kind == "cx":
             add("CX", args)
             add("DEPOLARIZE2", args, noise.p2)
@@ -478,6 +546,66 @@ def chi2_sf(x: float, dof: int) -> float:
         total += term
         term *= x / (2 * i + 1)
     return math.erfc(math.sqrt(h)) + total
+
+
+def _ibeta(x: float, a: float, b: float) -> float:
+    """Regularized incomplete beta I_x(a, b): x^a (1-x)^b / (a B(a, b)) * 2F1(a+b, 1; a+1; x), a series of positive
+    terms (no cancellation in small tails), on the side of the symmetry I_x(a, b) = 1 - I_{1-x}(b, a) where it
+    converges fastest."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    if x > (a + 1) / (a + b + 2):
+        return 1.0 - _ibeta(1.0 - x, b, a)
+    front = math.exp(a * math.log(x) + b * math.log1p(-x) + math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)) / a
+    total, term, j = 1.0, 1.0, 0
+    while term > 1e-17 * total and j < 100000:
+        term *= x * (a + b + j) / (a + 1 + j)
+        total += term
+        j += 1
+    return front * total
+
+
+T_DOF_MAX = 2000.0
+
+
+def t_sf(t: float, nu: float) -> float:
+    """P(T_nu >= t), Student's t with nu > 0 degrees of freedom (nu need not be an integer). Above T_DOF_MAX (inf
+    included) the tail of T_DOF_MAX is used: a little heavier than the true one, and the series stays short."""
+    nu = min(nu, T_DOF_MAX)
+    tail = 0.5 * _ibeta(nu / (nu + t * t), nu / 2, 0.5)
+    return tail if t >= 0 else 1.0 - tail
+
+
+def t_sigma(t: float, nu: float) -> float:
+    """A t statistic with nu degrees of freedom, as the normal sigma with the same one-sided tail: a jackknife error
+    from a few dozen instances has heavier tails than a normal one, so its 5 sigma is not the normal 5 sigma."""
+    from statistics import NormalDist
+
+    if math.isnan(t) or math.isnan(nu):
+        return math.nan
+    p = t_sf(abs(t), nu)
+    return math.copysign(-NormalDist().inv_cdf(p) if p > 0 else math.inf, t)
+
+
+def t_quantile(p: float, nu: float) -> float:
+    """t with P(T_nu >= t) = p, 0 < p <= 1/2 (bisection)."""
+    lo, hi = 0.0, 1.0
+    while t_sf(hi, nu) > p:
+        hi *= 2
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if t_sf(mid, nu) > p else (lo, mid)
+    return hi
+
+
+def satterthwaite(parts: Iterable[tuple[float, float]]) -> float:
+    """Effective degrees of freedom of a sum of independent variance estimates: parts = (variance, its dof).
+    No variance at all (a noiseless simulation): inf."""
+    parts = list(parts)
+    den = sum(v * v / d for v, d in parts)
+    return sum(v for v, _ in parts) ** 2 / den if den > 0 else math.inf
 
 
 @dataclass
@@ -693,6 +821,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     for s, arr in zip(settings, bits, strict=True):
         if arr.ndim != 2 or arr.shape[1] != s.n_clbits:
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
+    if any(s.instance >= 0 for s in settings):
+        return _analyze_twirl(settings, bits, triple, window)
     spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]
     spam_preps = sorted({(s.sa, s.sb) for s, _ in spam})
     if len(spam_preps) < 2 or len(spam_preps) != len(spam):
@@ -861,6 +991,345 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     metrics.update(flags=flags, reference_flags=ref_flags, direct_flags=direct_flags)
     if primary == "mediated-barrier":
         metrics.update(verdict_witness=primary, control_flags=control_flags)
+    return Result(lines, metrics)
+
+
+@dataclass
+class Mixture:
+    """One family of a twirl run (the twirled instances, or identical copies), each k pooled over the preparations."""
+
+    name: str
+    y: dict[int, float]  # -log(1 - cov/<zx>), cov of the mixture of the family's circuits
+    se: dict[int, float]  # jackknife over instances
+    zx: dict[int, float]
+    between: dict[int, float]  # covariance of the circuits' means / <zx>: the twirl, or drift between circuits
+    between_se: dict[int, float]
+    instances: dict[int, int]  # per preparation
+    shot_se: dict[int, float]  # y's error from shot noise alone: the fixed weights of the fit
+    fit: Fit
+    lam: float
+    lam_se: float
+    dof: float  # of lam_se: Satterthwaite over the jackknife errors of the k >= 1 points (instances - 1 each)
+
+
+def _sums(z: np.ndarray, x: np.ndarray, window: int) -> np.ndarray:
+    """One circuit: shots, sums of z, x and z*x, shots times the covariance inside windows (as analyze has it), and
+    the square of shots times its shot-noise error."""
+    cov, se = _windowed_cov([(z, x)], window)
+    return np.array([len(z), z.sum(), x.sum(), (z * x).sum(), len(z) * cov, (len(z) * se) ** 2], float)
+
+
+def _mixture_point(cells: Sequence[dict[int, np.ndarray]], drop: int | None = None) -> tuple[float, float, float, float]:
+    """cells: per preparation, instance -> _sums. Inside a preparation the covariance of the mixture of its
+    instances is the mean covariance inside them plus the covariance of their means; preparations are pooled by
+    shots, as analyze pools them. Returns (covariance, <zx>, covariance of the means, shot-noise variance of the
+    covariance inside the instances)."""
+    n_all = cov = zx = between = shot = 0.0
+    for inst in cells:
+        r = np.array([v for t, v in inst.items() if t != drop])
+        n = r[:, 0].sum()
+        btw = float(np.sum(r[:, 0] * (r[:, 1] / r[:, 0] - r[:, 1].sum() / n) * (r[:, 2] / r[:, 0] - r[:, 2].sum() / n)))
+        cov += r[:, 4].sum() + btw
+        between += btw
+        zx += r[:, 3].sum()
+        shot += r[:, 5].sum()
+        n_all += n
+    return cov / n_all, zx / n_all, between / n_all, shot / n_all ** 2
+
+
+def _y(cov: float, zx: float) -> float:
+    return -math.log1p(-min(cov / zx, 0.999))
+
+
+def _cell_zx(cell: dict[int, np.ndarray]) -> float:
+    r = np.array(list(cell.values()))
+    return float(r[:, 3].sum() / r[:, 0].sum())
+
+
+def _mixture_curve(by: dict[tuple[int, int, int], dict[int, np.ndarray]], preps: Sequence[tuple[int, int]],
+                   ks: Sequence[int], name: str, need: int) -> Mixture:
+    """y_k of the mixture for each k, its error from leaving out one instance number at a time (in every
+    preparation at once: instances are independent draws), and the per-round weight from the slope over k >= 1."""
+    y, se, zx, btw, btw_se, sizes, shot_se = {}, {}, {}, {}, {}, {}, {}
+    for k in ks:
+        cells = [by.get((k, sa, sb), {}) for sa, sb in preps]
+        ts = sorted(cells[0])
+        if any(sorted(c) != ts for c in cells):
+            raise ValueError(f"{name}, k={k}: the preparations have different instances")
+        least = need if k else COPIES_MIN  # k = 0: the spam copies
+        if len(ts) < least:
+            raise ValueError(f"{name}, k={k}: {len(ts)} instances per preparation, the error needs {least}")
+        cov, zx_k, b, shot = _mixture_point(cells)
+        if zx_k <= 0.05:
+            raise ValueError(f"{name}, k={k}: <z x> = {zx_k:.3f}, the signal decayed; use fewer rounds")
+        loo = np.array([(_y(c, z), bb / z) for c, z, bb, _ in (_mixture_point(cells, drop=t) for t in ts)])
+        jk = math.sqrt((len(ts) - 1) / len(ts)) * np.sqrt(((loo - loo.mean(axis=0)) ** 2).sum(axis=0))
+        y[k], zx[k], btw[k], se[k], btw_se[k] = _y(cov, zx_k), zx_k, b / zx_k, float(jk[0]), float(jk[1])
+        shot_se[k] = math.sqrt(shot) / zx_k / (1 - min(cov / zx_k, 0.999))
+        sizes[k] = len(ts)
+    pos = [k for k in ks if k >= 1]
+    fit = _fit_fixed(pos, y, se, shot_se)
+    lam, lam_se = _per_round(fit)
+    return Mixture(name, y, se, zx, btw, btw_se, sizes, shot_se, fit, lam, lam_se,
+                   _slope_dof(pos, se, shot_se, sizes))
+
+
+def _slope_coeffs(ks: Sequence[int], weight_se: dict[int, float]) -> dict[int, float]:
+    """c_k of the weighted least-squares slope sum_k c_k y_k, weights 1/weight_se^2."""
+    w = {k: 1 / max(weight_se[k], 1e-9) ** 2 for k in ks}
+    kb = sum(w[k] * k for k in ks) / sum(w.values())
+    sxx = sum(w[k] * (k - kb) ** 2 for k in ks)
+    if sxx <= 0:
+        raise ValueError("need at least two different round counts k >= 1 for the slope")
+    return {k: w[k] * (k - kb) / sxx for k in ks}
+
+
+def _fit_fixed(ks: Sequence[int], y: dict[int, float], se: dict[int, float], weight_se: dict[int, float]) -> Fit:
+    """Straight line y = a + slope * k with fixed weights (from shot noise) and the variance of the slope from the
+    points' own errors se (jackknife). Weights taken from the same jackknife errors would favour points whose error
+    came out low by chance and make the slope's error too small. The chi^2 of the linearity test is that of the best
+    line in the errors se: the fixed-weight line does not minimise it, and its chi^2 would flag curvature too often."""
+    c = _slope_coeffs(ks, weight_se)
+    slope = sum(c[k] * y[k] for k in ks)
+    chi2 = _wls(ks, [y[k] for k in ks], [se[k] for k in ks]).chi2
+    return Fit(slope, math.sqrt(sum((c[k] * se[k]) ** 2 for k in ks)), chi2, len(ks) - 2)
+
+
+def _slope_dof(ks: Sequence[int], se: dict[int, float], weight_se: dict[int, float], sizes: dict[int, int]) -> float:
+    """Degrees of freedom of that slope: Satterthwaite over the points, each variance from a jackknife over
+    sizes[k] instances."""
+    c = _slope_coeffs(ks, weight_se)
+    return satterthwaite(((c[k] * se[k]) ** 2, sizes[k] - 1) for k in ks)
+
+
+def _family(settings: Sequence[Setting], bits: Sequence[np.ndarray], variant: str, window: int):
+    """(k, sa, sb) -> instance -> _sums, and k -> the circuits' (z, x) for the next-shot covariance."""
+    by: dict[tuple[int, int, int], dict[int, np.ndarray]] = {}
+    raw: dict[int, list] = {}
+    for s, arr in zip(settings, bits, strict=True):
+        if s.variant != variant:
+            continue
+        if s.instance < 0:
+            raise ValueError(f"{s.name}: in a twirl run every spam, twirled and mediated-barrier circuit is numbered")
+        z, x = _zx(s, arr, "B")
+        cell = by.setdefault((s.rounds, s.sa, s.sb), {})
+        if s.instance in cell:
+            raise ValueError(f"{s.name} appears twice")
+        cell[s.instance] = _sums(z, x, window)
+        raw.setdefault(s.rounds, []).append((z, x))
+    return by, raw
+
+
+def _lag(raw: dict[int, list], window: int) -> tuple[float, float]:
+    """Covariance of z with the next shot's x inside each circuit, inverse-variance mean over k (as in analyze)."""
+    parts = [_windowed_cov([(z[:-1], x[1:]) for z, x in raw[k]], window) for k in sorted(raw)]
+    w = sum(1 / se ** 2 for _, se in parts if se > 0)
+    if not w:
+        return 0.0, 0.0
+    return sum(c / se ** 2 for c, se in parts if se > 0) / w, math.sqrt(1 / w)
+
+
+def _homogeneity(by, preps, ks, name, need) -> tuple[dict[str, tuple[float, float]], list[str], float]:
+    """Per-round weight of each preparation alone (its decayed k left out) and the chi^2 p-value of their spread."""
+    per, dropped = {}, []
+    for p in preps:
+        key = _prep_key(*p)
+        live = [k for k in ks if _cell_zx(by[(k, *p)]) > 0.05]
+        dropped += [f"{key} k={k}" for k in ks if k not in live]
+        if len(live) >= 2:
+            one = _mixture_curve(by, [p], live, f"{name} {key}", need)
+            per[key] = (one.lam, one.lam_se)
+    if len(per) < 2:
+        return per, dropped, float("nan")
+    w = {key: 1 / max(se, 1e-9) ** 2 for key, (_, se) in per.items()}
+    mean = sum(w[key] * v for key, (v, _) in per.items()) / sum(w.values())
+    chi2 = sum(w[key] * (v - mean) ** 2 for key, (v, _) in per.items())
+    return per, dropped, chi2_sf(chi2, len(per) - 1)
+
+
+def _t_sig(value: float, se: float, dof: float) -> float:
+    """value / se as a normal sigma with the same t tail. An error of exactly 0 (no noise at all) gives +-inf, or 0
+    for a zero value; NaN in either gives NaN. Callers flag anything that is not finite."""
+    if math.isnan(value) or math.isnan(se):
+        return math.nan
+    if se > 0:
+        return t_sigma(value / se, dof)
+    return math.copysign(math.inf, value) if value else 0.0
+
+
+def _reading(cur: Mixture) -> tuple[float, float, str]:
+    """(sigma, 95% one-sided upper bound, words) of a mixture's lam; sigma from the t tail with its dof."""
+    sig = _t_sig(cur.lam, cur.lam_se, cur.dof)
+    if not math.isfinite(sig):
+        return sig, math.nan, f"no reading (sigma {_sigma(sig)}: lam or its error is not a number, or the error is 0)"
+    hi = max(cur.lam, 0.0) + t_quantile(0.05, cur.dof) * cur.lam_se
+    if sig >= 5:
+        return sig, hi, f"EXCESS-sized ({_sigma(sig)} sigma)"
+    if sig >= 3:
+        return sig, hi, f"HINT-sized ({_sigma(sig)} sigma)"
+    return sig, hi, f"not detected ({_sigma(sig, '+')} sigma), lam < {_up(hi, 4)} (95% one-sided)"
+
+
+TWIRL_FAMILIES = (("twirled", "twirled", TWIRL_MIN), ("mediated-barrier", "untwirled copies", COPIES_MIN))
+DRIFT_RELEVANT = 0.25  # drift between circuits blocks the verdict if it could move lam by this many of its errors
+
+
+def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Sequence[int],
+                   window: int) -> Result:
+    """A twirl run (plan_twirl); analyze calls it when the circuits are numbered. The verdict reads the twirled
+    witness: the covariance of the mixture of its instances (each instance alone keeps its own coherent errors;
+    their mixture is what the twirl turns into a Pauli channel), error from the spread between instances
+    (jackknife), thresholds as in analyze. The untwirled copies give drift between circuits (the covariance of
+    their means) and a secondary reading of the untwirled witness."""
+    a, m, b = triple
+    preps = sorted({(s.sa, s.sb) for s in settings if s.variant == "twirled"})
+    if len(preps) < 2:
+        raise ValueError("a twirl run needs the twirled witness in at least two preparations")
+    for v in ("spam", "mediated-barrier"):
+        have = sorted({(s.sa, s.sb) for s in settings if s.variant == v})
+        if have != preps:
+            raise ValueError(f"{v}: preparations {have} differ from the twirled ones {preps}")
+    extra = sorted({s.variant for s in settings} - {"spam", "twirled", "mediated-barrier", "bellp-mediated"})
+    if extra:
+        raise ValueError(f"a twirl run has no {', '.join(extra)} circuits")
+    ks = sorted({s.rounds for s in settings if s.variant == "twirled"})
+    if sorted({s.rounds for s in settings if s.variant == "mediated-barrier"}) != ks:
+        raise ValueError("the twirled witness and the untwirled copies must have the same k")
+
+    lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
+             "lam = joint fully depolarizing weight per round, from the Pauli-twirled witness: covariance of the "
+             "mixture of its instances, slope over k >= 1, error from the spread between instances (jackknife); "
+             "sigma = the normal sigma with the same tail as that t statistic.",
+             f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]
+    metrics: dict = {"triple": [a, m, b], "window": window, "verdict_witness": "twirled",
+                     "preparations": [_prep_key(*p) for p in preps]}
+    flags: list[str] = []  # block the verdict
+    notes: list[str] = []  # flags of the untwirled copies: printed next to their reading, block nothing
+    no_fit = ""  # the copies have no usable fit: no untwirled reading, no difference, drift unchecked
+
+    ok = _phase_bell_check("bellp-mediated", settings, bits, lines, metrics)
+    if not ok:
+        flags.append("entanglement of the mediated pair is not shown" +
+                     ("" if ok is not None else " (no bellp-mediated circuits in this run)") +
+                     ": the conjecture makes no prediction without it")
+
+    spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]
+    spam_stats = {t: _stats([_zx(s, arr, t) for s, arr in spam], window) for t in ("M", "B")}
+    lines.append(f"No-gate diagnostic: Z_A flipped in {spam_stats['B'].flip_a:.2%}, X_M in "
+                 f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
+    if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
+        flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
+
+    spam_by, _ = _family(settings, bits, "spam", window)
+    curves: dict[str, Mixture] = {}
+    for variant, label, need in TWIRL_FAMILIES:
+        by, raw = _family(settings, bits, variant, window)
+        scope = flags if variant == "twirled" else notes
+        try:
+            cur = _mixture_curve({**by, **spam_by}, preps, [0, *ks], label, need)
+        except ValueError as exc:
+            if variant == "twirled":
+                raise
+            no_fit = f"no usable fit: {exc}"
+            continue
+        curves[variant] = cur
+        per, dropped, homog_p = _homogeneity(by, preps, ks, label, need)
+        lag, lag_se = _lag(raw, window)
+        lines.append(f"{label}: lam = {cur.lam:+.4f} +- {t_quantile(0.025, cur.dof) * cur.lam_se:.4f} (95%, "
+                     f"{cur.dof:.0f} dof)   fit chi2/dof = {cur.fit.chi2:.1f}/{cur.fit.dof}   ["
+                     + "  ".join(f"k={k}: {cur.y[k]:+.4f}" for k in sorted(cur.y)) + "]")
+        lines.append(f"    instances per preparation: {min(n for k, n in cur.instances.items() if k)} at k >= 1, "
+                     f"{cur.instances[0]} at k=0; covariance of the circuits' means / <zx>: "
+                     + "  ".join(f"k={k}: {cur.between[k]:+.4f}" for k in sorted(cur.between)))
+        lines.append("    per preparation " + "  ".join(f"{key}: {v:+.4f}" for key, (v, _) in per.items())
+                     + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f} (1 sigma)")
+        if dropped:
+            lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
+        if cur.fit.dof > 0 and cur.fit.p < P_FLAG:
+            scope.append(f"{label}: lam does not grow linearly with k (fit p = {cur.fit.p:.2g})")
+        if math.isnan(homog_p):
+            scope.append(f"{label}: fewer than two preparations keep a signal, homogeneity not tested")
+        elif homog_p < P_FLAG:
+            scope.append(f"{label}: lam differs between preparations (p = {homog_p:.2g}); a joint depolarizing part "
+                         "would not depend on the input")
+        if lag_se > 0 and abs(lag) > 3 * lag_se:
+            scope.append(f"{label}: outcomes correlate across consecutive shots ({_sigma(lag / lag_se, '+')} sigma): "
+                         "bursts or drift faster than the window")
+        metrics[variant] = {"lam": cur.lam, "lam_se": cur.lam_se, "lam_dof": cur.dof, "fit": asdict(cur.fit),
+                            "fit_p": cur.fit.p,
+                            "y": cur.y, "y_se": cur.se, "zx": cur.zx, "between": cur.between,
+                            "between_se": cur.between_se, "instances": cur.instances, "per_preparation": per,
+                            "homogeneity_p": homog_p, "homogeneity_dropped": dropped, "lag_cov": lag,
+                            "lag_cov_se": lag_se}
+
+    tw = curves["twirled"]
+    copies = curves.get("mediated-barrier")
+    if copies is None:
+        flags.append("no usable untwirled copies: drift between circuits is not checked")
+    else:  # identical circuits: their means differ only by drift between circuits (and shot noise)
+        pos = [k for k in ks if k >= 1]
+        d = _fit_fixed(pos, copies.between, copies.between_se, copies.shot_se)
+        dsig = _t_sig(d.slope, d.slope_se, _slope_dof(pos, copies.between_se, copies.shot_se, copies.instances))
+        metrics["drift_between_copies"] = {"slope": d.slope, "slope_se": d.slope_se, "sigma": dsig}
+        lines.append(f"Drift between circuits: the covariance of the copies' means changes by {d.slope:+.5f} +- "
+                     f"{d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma; twirled lam's error {tw.lam_se:.5f})")
+        if not math.isfinite(dsig):
+            flags.append("drift between circuits could not be computed")
+        elif abs(dsig) > 3 and abs(d.slope) > DRIFT_RELEVANT * tw.lam_se:
+            flags.append(f"identical copies drift together between circuits ({_sigma(dsig, '+')} sigma, "
+                         f"{d.slope:+.5f} per round, more than {DRIFT_RELEVANT} of twirled lam's error): such drift "
+                         "enters the twirled mixture too")
+
+    sig, lam_hi, _ = _reading(tw)
+    metrics.update(lam_sigma=sig, lam_upper95=lam_hi)
+    if not math.isfinite(sig):
+        flags.append("twirled: no finite sigma (lam or its error is not a number, or the error is 0)")
+    elif sig < -3:
+        flags.append(f"twirled: lam is {_sigma(sig)} sigma below zero, which independent Pauli faults cannot do")
+    if flags:
+        lines += ["NO VERDICT: " + f for f in flags]
+    elif sig >= 5:
+        lines.append(f"EXCESS: joint part on a pair that never interacted, after twirling, lam = {tw.lam:.4f} "
+                     f"({_sigma(sig)} sigma). Before any claim: rerun, other triples, another backend.")
+    elif sig >= 3:
+        lines.append(f"HINT ({_sigma(sig)} sigma), not a result: replicate before reading anything into it.")
+    else:
+        lines.append(f"Not detected ({_sigma(sig, '+')} sigma): lam(twirled) < {_up(lam_hi, 4)} per round "
+                     "(95% one-sided).")
+
+    if copies is not None:
+        usig, _, text = _reading(copies)
+        diff, diff_se = copies.lam - tw.lam, math.hypot(copies.lam_se, tw.lam_se)
+        nu = satterthwaite(((copies.lam_se ** 2, copies.dof), (tw.lam_se ** 2, tw.dof)))
+        metrics["untwirled_sigma"] = usig
+        lines.append(f"Untwirled copies (secondary, no verdict): {text}.")
+        lines += [f"    untwirled copies flagged (descriptive, blocks nothing): {f}" for f in notes]
+        if math.isfinite(diff) and math.isfinite(diff_se) and not math.isnan(nu):
+            half = t_quantile(0.025, nu) * diff_se
+            lo, hi = _down(diff - half, 5), _up(diff + half, 5)  # decided on the printed, outward-rounded bounds
+            outcome = "positive" if float(lo) > 0 else "negative" if float(hi) < 0 else "not resolved"
+            metrics["untwirled_minus_twirled"] = {"diff": diff, "diff_se": diff_se, "dof": nu, "lower95": float(lo),
+                                                  "upper95": float(hi), "outcome": outcome}
+            lines.append(f"Untwirled minus twirled: {diff:+.5f}, 95% [{lo}, {hi}]: {outcome} "
+                         "(coherent errors, and the twirl's own extra single-qubit gates and barriers)")
+        else:
+            lines.append("Untwirled minus twirled withheld: the difference or its error is not a number")
+    else:
+        lines.append(f"Untwirled reading and the difference withheld: {no_fit}")
+
+    lines.append("Growth with k of the twirled witness (secondary; k=0 = the spam copies):")
+    ys = sorted(tw.y)
+    for name, params, powers in SHAPE_MODELS:
+        if len(ys) <= len(powers):
+            continue
+        beta, err, chi2, dof = _wls_poly(ys, [tw.y[k] for k in ys], [tw.se[k] for k in ys], powers)
+        p = chi2_sf(chi2, dof)
+        shown = ", ".join(f"{n} = {v:+.5f} +- {e:.5f}" for n, v, e in zip(params, beta, err, strict=True))
+        lines.append(f"  {name:21s}: {shown}; chi2 {chi2:.2f} / {dof}, p {p:.3f}")
+        metrics.setdefault("shape", {})[name] = {"params": dict(zip(params, beta.tolist(), strict=True)),
+                                                 "se": dict(zip(params, err.tolist(), strict=True)),
+                                                 "chi2": chi2, "dof": dof, "p": p}
+    metrics.update(flags=flags, copies_notes=notes, copies_no_fit=no_fit)
     return Result(lines, metrics)
 
 
@@ -1114,10 +1583,11 @@ def setting_from_name(name: str) -> Setting:
     m = re.fullmatch(r"fdnc-bellp-(direct|mediated)-(ZZ|XX|YY|XY|YX)", name)
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
-    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only)-k(\d+)-([01])([+-])", name)
-    if not m:
+    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only|twirled)-k(\d+)-([01])([+-])(?:-t(\d+))?",
+                     name)
+    if not m or (m[1] == "twirled" and m[5] is None):  # a twirled circuit is always one of its instances
         raise ValueError(f"not an fdnc circuit name: {name!r}")
-    return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"))
+    return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"), instance=int(m[5]) if m[5] else -1)
 
 
 def load_run(path) -> tuple[list[Setting], list[np.ndarray], tuple[int, int, int], dict]:
@@ -1170,6 +1640,8 @@ def growth_shape(settings: Sequence[Setting], bits: Sequence[np.ndarray], varian
     """
     if variant not in ("mediated", "mediated-barrier", "mid-only"):
         raise ValueError(f"{variant}: the growth check is for the witnesses whose target is B")
+    if any(s.instance >= 0 for s in settings):
+        raise ValueError("a twirl run: its analysis prints the growth with k of the mixture itself")
     keep = {(s.sa, s.sb) for s in settings if s.variant == variant}  # k=0 with the variant's own preparations
     if preps is not None:
         keep &= {(int(sa), int(sb)) for sa, sb in preps}

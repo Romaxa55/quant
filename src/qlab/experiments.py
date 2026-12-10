@@ -163,22 +163,25 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
 
 def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
-         mid_barrier: bool = False, mid_only: bool = False) -> Experiment:
+         mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
     mid_only: the mediated witness with the barrier and the same rounds with no CX (M measured only), no direct gate.
+    twirl: that many Pauli-twirled instances of the mediated witness with the barrier per k and preparation (the
+    verdict's), next to `copies` identical untwirled copies of it and of the no-gate circuits; no direct gate.
     """
     triple = F.check_triple(triple)
-    if mid_barrier and mid_only:
-        raise ValueError("--mid-barrier and --mid-only are different runs: pick one")
-    for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only")):
+    if sum((mid_barrier, mid_only, twirl > 0)) > 1:
+        raise ValueError("--mid-barrier, --mid-only and --twirl are different runs: pick one")
+    for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only"), (twirl > 0, "--twirl")):
         if on and not phase_bell:
             raise ValueError(f"{flag} needs --phase-robust-bell: only those Bell circuits have the same barrier")
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     variants = (("mediated", "mediated-barrier") if mid_barrier else ("mediated-barrier", "mid-only") if mid_only
                 else F.VARIANTS)
-    settings = F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell)
+    settings = (F.plan_twirl(rounds, twirl, copies, preps=preps) if twirl
+                else F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell))
     extra = {}
     if tuple(preps) != F.SIGNS:
         extra["preps"] = [F._prep_key(*p) for p in preps]
@@ -190,8 +193,14 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     if mid_only:
         extra["witness"] = ("mediated-barrier (the verdict's) and mid-only: the same rounds with no CX, M measured "
                             "only (the measurement-only reading and the gate check); no direct gate")
+    if twirl:
+        extra["witness"] = (f"twirled (the verdict's): {twirl} Pauli-twirled instances per k and preparation, "
+                            f"covariance of their mixture; {copies} identical untwirled copies of mediated-barrier "
+                            "and of spam (drift between circuits, secondary untwirled reading); no direct gate")
+        extra["twirl"] = {"instances": twirl, "copies": copies}
     title = ("mediated CNOT with and without a barrier before M's measurement" if mid_barrier
              else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only
+             else "Pauli-twirled mediated CNOT vs identical untwirled copies" if twirl
              else "mediated vs direct CNOT")
 
     def analyze(ex: Execution) -> Report:
