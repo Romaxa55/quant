@@ -53,7 +53,7 @@ def _build(args) -> X.Experiment:
             return X.qrng(args.bytes, args.qubits)
         case "fdnc":
             return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
-                          args.phase_robust_bell, args.mid_barrier)
+                          args.phase_robust_bell, args.mid_barrier, args.mid_only)
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 
@@ -253,9 +253,9 @@ def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
     try:
-        if args.phase_robust_bell or args.mid_barrier:
-            raise ValueError("--phase-robust-bell and --mid-barrier choose the circuits of a new run; a saved run is "
-                             "analysed with the circuits it has")
+        if args.phase_robust_bell or args.mid_barrier or args.mid_only:
+            raise ValueError("--phase-robust-bell, --mid-barrier and --mid-only choose the circuits of a new run; "
+                             "a saved run is analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None
@@ -402,6 +402,10 @@ def parser() -> argparse.ArgumentParser:
                    help="needs --phase-robust-bell: the mediated witness also with a barrier before M's measurement "
                         "(B's last gate then runs before M is read); that one is the verdict's witness, the one "
                         "without the barrier a control, and the barrier check compares them; no direct gate")
+    f.add_argument("--mid-only", action="store_true",
+                   help="needs --phase-robust-bell: the mediated witness with the barrier (the verdict's) and the same "
+                        "rounds with no CX, M measured only; the measurement-only line reads the latter, the gate "
+                        "check compares the two; no direct gate")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

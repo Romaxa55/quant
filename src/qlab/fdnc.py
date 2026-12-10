@@ -32,6 +32,10 @@ Variants:
                gate runs before M is read (QI may otherwise run it after: the target then waits out the measurement
                in |0> or |1>, depending on the preparation). In a run that has it, it is the verdict's witness (the
                gate bellp-mediated certifies) and `mediated` is a control that blocks nothing
+    mid-only   the same rounds with no CX: M is measured every round exactly as in mediated-barrier, A and B wait.
+               With A=|0> and the target in an X eigenstate the two CX are logically idle (CX(A,M) does nothing,
+               CX(M,B) only puts a phase on M), so M enters each measurement in the same state in both; what differs is
+               the physical gates. A covariance here needs no gate at all, so it is not what the conjecture is about
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -50,7 +54,7 @@ from decimal import ROUND_DOWN, Decimal
 import numpy as np
 
 VARIANTS = ("mediated", "direct")  # witness variants of a default run
-WITNESSES = (*VARIANTS, "mediated-barrier")  # every witness variant
+WITNESSES = (*VARIANTS, "mediated-barrier", "mid-only")  # every witness variant
 SIGNS = tuple(itertools.product((0, 1), repeat=2))
 BELL_PHASE_BASES = ("ZZ", "XX", "YY", "XY", "YX")
 MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
@@ -88,8 +92,13 @@ class Setting:
         return self.variant in ("bellp-mediated", "mediated-barrier")
 
     @property
+    def mid_measured(self) -> bool:
+        """M is measured every round and the target is B: the mediated witnesses and mid-only."""
+        return self.mediated or self.variant == "mid-only"
+
+    @property
     def n_mid(self) -> int:
-        return self.rounds if self.mediated else 0
+        return self.rounds if self.mid_measured else 0
 
     @property
     def n_clbits(self) -> int:
@@ -117,10 +126,16 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
         raise ValueError(f"variants must be among {WITNESSES}, got {bad or variants}")
     if "mediated-barrier" in variants and bell and not phase_bell:
         raise ValueError("mediated-barrier needs phase_bell: only the phase-robust Bell circuits have its barrier")
+    if "mid-only" in variants and "mediated-barrier" not in variants:
+        raise ValueError("mid-only is compared with mediated-barrier (the same barriers): run it next to it")
+    if "mid-only" in variants and any(sa for sa, _ in preps):
+        raise ValueError("mid-only needs A=|0> preparations (e.g. 0+,0-): with A=|1> the CX are not idle")
     out = [Setting("spam", 0, sa, sb) for sa, sb in preps]
     paired: set[str] = set()
     for v in variants:
         out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in preps]
+        if v == "mid-only":
+            continue  # no gate: nothing to entangle
         pair = "mediated" if Setting(v, 1).mediated else "direct"
         if bell and pair not in paired:
             paired.add(pair)
@@ -158,7 +173,7 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         o.append(("barrier", a, m, b))
         return o + [("mz", a, 0), ("mx", m, 1), ("mx", b, 2)]
 
-    tgt = b if s.mediated else m
+    tgt = b if s.mid_measured else m
     if s.variant.startswith("bell"):
         o.append(("h", a))
     else:
@@ -169,7 +184,9 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         o.append(("h", tgt))
     o.append(("barrier", a, m, b))
     for i in range(s.rounds):
-        if s.mediated:
+        if s.variant == "mid-only":
+            o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
+        elif s.mediated:
             o += [("cx", a, m), ("cx", m, b)]
             if s.barrier_before_mid:
                 # the target's last H runs before M is measured: the pair then only picks up a phase
@@ -651,6 +668,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
     ref_flags: list[str] = []  # the direct gate cannot serve as a reference: no comparison with it at all
     direct_flags: list[str] = []  # the direct gate's covariance is unreliable: no comparison that uses it
     control_flags: list[str] = []  # the mediated witness without the barrier, next to the barrier one: blocks nothing
+    mid_flags: list[str] = []  # block the measurement-only reading and the gate check, not the verdict
 
     # 1. does the gate entangle at all?  F(Phi+) >= (<XX> + <ZZ>)/2 > 1/2 proves entanglement
     entangled: dict[str, bool] = {}
@@ -691,9 +709,10 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
                  f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
     if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
         flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
+        mid_flags.append(flags[-1])
 
     variants: dict[str, Variant] = {}
-    for name, target in (("direct", "M"), ("mediated", "B"), ("mediated-barrier", "B")):
+    for name, target in (("direct", "M"), ("mediated", "B"), ("mediated-barrier", "B"), ("mid-only", "B")):
         parts = {(s.rounds, s.sa, s.sb): _zx(s, arr, target)
                  for s, arr in zip(settings, bits, strict=True) if s.variant == name}
         if parts:
@@ -704,12 +723,14 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
                     raise
                 if name == "direct":
                     ref_flags.append(f"no usable direct-gate fit: {exc}")  # a broken reference blocks only comparisons
+                elif name == "mid-only":
+                    mid_flags.append(f"no usable fit: {exc}")
                 else:
                     control_flags.append(f"no usable fit: {exc}")
 
     for name, v in variants.items():
         ks = "  ".join(f"k={k}: {v.groups[k].lam:+.4f}" for k in sorted(v.groups))
-        what = "CNOT A->M directly  " if name == "direct" else "CNOT A->B through M "
+        what = {"direct": "CNOT A->M directly  ", "mid-only": "M measured, no CX   "}.get(name, "CNOT A->B through M ")
         lines.append(f"{name:8s} {what} lam = {v.lam:+.4f} +- {Z95 * v.lam_se:.4f}   "
                      f"fit chi2/dof = {v.fit.chi2:.1f}/{v.fit.dof}   [{ks}]")
         pp = "  ".join(f"{key}: {lam:+.4f}" for key, (lam, _) in v.per_prep.items())
@@ -726,7 +747,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             "p_detect": v.p_detect, "p_detect_se": v.p_detect_se, "q_both": v.q_both, "q_both_se": v.q_both_se,
             "groups": {str(k): asdict(g) for k, g in sorted(v.groups.items())},
         }
-        scope = direct_flags if name == "direct" else flags if name == primary else control_flags
+        scope = (direct_flags if name == "direct" else flags if name == primary
+                 else mid_flags if name == "mid-only" else control_flags)
         if v.fit.dof > 0 and v.fit.p < P_FLAG:
             scope.append(f"{name}: lam does not grow linearly with k (fit p = {v.fit.p:.2g})")
         if v.homog_p < P_FLAG:
@@ -786,6 +808,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
                              "so the §2.2 ratio is undefined here.")
     if {"mediated", "mediated-barrier"} <= {s.variant for s in settings}:
         _barrier_check(settings, bits, variants, spam, window, lines, metrics)
+    if any(s.variant == "mid-only" for s in settings):
+        _mid_only_check(variants, primary, flags, mid_flags, lines, metrics)
     metrics.update(flags=flags, reference_flags=ref_flags, direct_flags=direct_flags)
     if primary == "mediated-barrier":
         metrics.update(verdict_witness=primary, control_flags=control_flags)
@@ -890,6 +914,70 @@ def _barrier_check(settings: Sequence[Setting], bits: Sequence[np.ndarray], vari
     metrics["barrier_check"] = out
 
 
+def _mid_only_check(variants: dict[str, Variant], primary: str, flags: list[str], mid_flags: list[str],
+                    lines: list[str], metrics: dict) -> None:
+    """Do A and B correlate without any gate, and do the gates add to it?
+
+    mid-only measures M every round as the verdict's witness does, with no CX (see the module docstring). Its
+    reading uses the verdict's thresholds and flags. The gate check is lam(verdict's witness) - lam(mid-only) with
+    its 95% interval (independent circuits), decided on the printed, outward-rounded bounds; five decimals, so the
+    rounding moves the decision threshold by at most 1e-5.
+    """
+    mo, med = variants.get("mid-only"), variants.get(primary)
+    head = "Measurement only (M measured every round, no CX)"
+    row: dict = {}
+    if mo is None:
+        outcome = "not applicable"
+        lines.append(f"{head} -> not applicable: " + "; ".join(mid_flags))
+    else:
+        sig = mo.lam / mo.lam_se if mo.lam_se > 0 else 0.0
+        hi = max(mo.lam, 0.0) + Z95_ONE * mo.lam_se
+        row.update(lam_sigma=sig, lam_upper95=hi)
+        if sig < -3:
+            mid_flags.append(f"mid-only: lam is {_sigma(sig)} sigma below zero, which independent faults cannot do")
+        if mid_flags:
+            outcome = "no reading"
+            lines += [f"{head}, NO READING: {f}" for f in mid_flags]
+        elif sig >= 5:
+            outcome = "excess"
+            lines.append(f"{head}: EXCESS ({_sigma(sig)} sigma), lam = {mo.lam:.4f}: "
+                         "A and B correlate with no gate at all")
+        elif sig >= 3:
+            outcome = "hint"
+            lines.append(f"{head}: HINT ({_sigma(sig)} sigma), not a result")
+        else:
+            outcome = "not detected"
+            lines.append(f"{head}: not detected ({_sigma(sig, '+')} sigma), lam(mid-only) < {_up(hi, 4)} "
+                         "per round (95% one-sided)")
+    row.update(outcome=outcome, flags=list(mid_flags))
+    metrics["mid_only_check"] = row
+
+    gate: dict = {}
+    if med is None or mo is None:
+        gate.update(outcome="not applicable", why=f"no fit of {primary if med is None else 'mid-only'}")
+    elif flags or mid_flags:
+        gate.update(outcome="not applicable", why=f"{'the verdict' if flags else 'mid-only'} is flagged")
+    if gate:
+        lines.append(f"Gate check -> not applicable: {gate['why']}")
+    else:
+        d, se = med.lam - mo.lam, math.hypot(med.lam_se, mo.lam_se)
+        lo, hi = _down(d - Z95 * se, 5), _up(d + Z95 * se, 5)
+        gate.update(diff=d, diff_se=se, lower95=float(lo), upper95=float(hi))
+        lines.append(f"Gate check: lam({primary}) - lam(mid-only) = {d:+.5f}, 95% [{lo}, {hi}]")
+        if float(lo) > 0:
+            gate["outcome"] = "gate adds"
+            lines.append("  -> gate adds: with the gates A and B correlate more than with M's measurement alone (95%); "
+                         "the gates or the time they take")
+        elif float(hi) < 0:
+            gate["outcome"] = "measurement alone more"
+            lines.append("  -> measurement alone more: without the gates A and B correlate more (95%); "
+                         "not expected, check the circuits first")
+        else:
+            gate["outcome"] = "not resolved"
+            lines.append("  -> not resolved: the 95% interval contains 0")
+    metrics["gate_check"] = gate
+
+
 def _prep_key(sa: int, sb: int) -> str:
     return f"{'01'[sa]}{'+-'[sb]}"
 
@@ -978,7 +1066,7 @@ def setting_from_name(name: str) -> Setting:
     m = re.fullmatch(r"fdnc-bellp-(direct|mediated)-(ZZ|XX|YY|XY|YX)", name)
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
-    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct)-k(\d+)-([01])([+-])", name)
+    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only)-k(\d+)-([01])([+-])", name)
     if not m:
         raise ValueError(f"not an fdnc circuit name: {name!r}")
     return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"))
