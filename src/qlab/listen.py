@@ -206,3 +206,129 @@ def analyze(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
     lines.append(f"Rule (archive's hypothesis: phase-sensitive tones): {verdict}")
     metrics["verdicts"] = {"hypothesis": verdict, "phase_tones": len(phase), "readout_tones": len(readout)}
     return lines, metrics
+
+
+# ---------------------------------------------------------------- replay: does the same program play the same note?
+
+REPLAY_TRIPLE = (4, 2, 5)  # A = q4, M = q2, B = q5, as in the fdnc runs of 2026-12-06, 09 and 10
+NOTES = {  # the archive's line per (program, classical bit), in bins of 131072 shots: the same bin on every day it ran
+    "fdnc-bellp-direct-ZZ": {0: 52103, 1: 52103},  # 0.397514 cycles/shot, ~100x white (Dec 6)
+    "fdnc-bellp-direct-XX": {0: 33914, 1: 33914},  # 0.258743, ~80x (Dec 6)
+    "fdnc-bellp-direct-YY": {0: 12808, 1: 12808},  # 0.097717, 71-92x (Dec 6)
+    "fdnc-bellp-mediated-ZZ": {1: 63001, 2: 63001},  # 0.480659, 46-60x (Dec 6, 9, 10)
+    "fdnc-bellp-mediated-XY": {0: 42180, 1: 1910},  # 0.321808 and 0.014572, 23-81x (Dec 6, 9, 10)
+    "fdnc-bellp-mediated-XX": {0: 33334, 1: 44812},  # 0.254318 and 0.341888, 28-78x (Dec 6, 9, 10)
+}
+NOTE_BINS = 2  # a note repeats if the line sits within this many bins of the archive's
+REPLAY_COPIES = 2
+PADS = (2, 4)  # bellp-direct-ZZ with this many X pulses on the idle q5 before the readout: a longer shot, the same state
+REPLAY_SHOTS = 131072  # the archive's bins are in units of 1/131072 cycles/shot
+
+
+def _bell(variant: str, basis: str) -> QuantumCircuit:
+    from qlab import fdnc as F
+
+    return F.circuit(F.Setting(variant, 1, basis=basis), REPLAY_TRIPLE)
+
+
+def padded(pad: int) -> QuantumCircuit:
+    """bellp-direct-ZZ with `pad` X pulses on q5 (an even number: q5 ends in |0>), each between barriers."""
+    from qiskit import ClassicalRegister, QuantumRegister
+
+    a, _, b = REPLAY_TRIPLE
+    m = REPLAY_TRIPLE[1]
+    qc = QuantumCircuit(QuantumRegister(max(REPLAY_TRIPLE) + 1, "q"), ClassicalRegister(2, "c"),
+                        name=f"fdnc-bellp-direct-ZZ-pad{pad}")
+    qc.h(a)
+    qc.barrier(a, m, b)
+    qc.cx(a, m)
+    qc.barrier(a, m, b)
+    for _ in range(pad):
+        qc.x(b)
+        qc.barrier(a, m, b)
+    qc.measure(a, 0)
+    qc.measure(m, 1)
+    return qc
+
+
+def replay_plan() -> list[QuantumCircuit]:
+    """The archive's programs (the same cQASM, renamed per copy) and the padded ZZ, copies one after another."""
+    out = []
+    for c in range(1, REPLAY_COPIES + 1):
+        base = [_bell(*name[5:].rsplit("-", 1)) for name in NOTES] + [padded(p) for p in PADS]
+        for qc in base:
+            qc.name = f"listen-replay-{c}-{qc.name}"
+            out.append(qc)
+    return out
+
+
+def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
+    """shots in the order of replay_plan(): bool arrays [shots, clbits], column j = classical bit j."""
+    plan = replay_plan()
+    if len(shots) != len(plan):
+        raise ValueError(f"expected {len(plan)} circuits, got {len(shots)}")
+    n = min(int(s.shape[0]) for s in shots)
+    if n != REPLAY_SHOTS:
+        raise ValueError(f"the archive's notes are in bins of {REPLAY_SHOTS} shots; this run has {n}")
+    bins = n // 2
+    low = max(1, int(DRIFT_BAND * n))
+    groups: dict[str, list[np.ndarray]] = {}
+    for qc, s in zip(plan, shots, strict=True):
+        groups.setdefault(qc.name.split("-", 3)[3], []).append(s[:n])
+    n_pred = sum(len(v) for v in NOTES.values())
+    n_streams = sum(s[0].shape[1] for s in groups.values())
+
+    def spec(name: str, bit: int) -> np.ndarray:
+        return np.mean([spectrum(s[:, bit])[:bins] for s in groups[name]], axis=0)
+
+    lines = [f"Replay: {len(NOTES)} programs of the archive (the same cQASM) and bellp-direct-ZZ padded with "
+             f"{', '.join(map(str, PADS))} X pulses on q5, {REPLAY_COPIES} copies x {n} shots; a note repeats if a line "
+             f"sits within {NOTE_BINS} bins of the archive's (local p x {2 * NOTE_BINS + 1} bins x {n_pred} notes "
+             f"< {LINE_P:g})"]
+    metrics: dict = {"notes": {}, "pads": {}}
+    repeated = 0
+    for name, want in NOTES.items():
+        for bit, b0 in want.items():
+            sp = spec(name, bit)
+            k0 = b0 - 1
+            lo, hi = k0 - NOTE_BINS, k0 + NOTE_BINS + 1
+            k = lo + int(np.argmax(sp[lo:hi]))
+            p_local = min(1.0, gamma_sf(float(sp[k]), REPLAY_COPIES) * (2 * NOTE_BINS + 1) * n_pred)
+            kmax = low + int(np.argmax(sp[low:]))
+            g = min(1.0, gamma_sf(float(sp[kmax]), REPLAY_COPIES) * bins * n_streams)
+            ok = p_local < LINE_P
+            repeated += ok
+            lines.append(f"  {name} bit {bit}: archive {b0} ({b0 / n:.6f}); now {k + 1} ({sp[k]:.0f}x white, p "
+                         f"{p_local:.1g}): " + ("REPEATED" if ok else "not there")
+                         + f"; strongest line {kmax + 1} ({sp[kmax]:.0f}x, global p {g:.1g})")
+            metrics["notes"][f"{name}/{bit}"] = {"archive_bin": b0, "bin": k + 1, "power": float(sp[k]),
+                                                 "p": p_local, "repeated": bool(ok), "strongest_bin": kmax + 1,
+                                                 "strongest_power": float(sp[kmax]), "strongest_p": g}
+    base = "fdnc-bellp-direct-ZZ"
+    f0 = NOTES[base][0]
+    found = {0: f0}
+    for pad in PADS:
+        name = f"{base}-pad{pad}"
+        sp = spec(name, 0)
+        kmax = low + int(np.argmax(sp[low:]))
+        g = min(1.0, gamma_sf(float(sp[kmax]), REPLAY_COPIES) * bins * n_streams)
+        found[pad] = kmax + 1 if g < LINE_P else None
+        lines.append(f"  {name} bit 0: strongest line {kmax + 1} ({(kmax + 1) / n:.6f}, {sp[kmax]:.0f}x, global p "
+                     f"{g:.1g})" + ("" if g < LINE_P else ": no line"))
+        metrics["pads"][pad] = {"bin": kmax + 1, "power": float(sp[kmax]), "p": g}
+    if all(found.get(p) is not None for p in PADS):
+        def fold(b: int) -> list[int]:
+            return [b, n - b]  # an apparent frequency f is also 1 - f before folding
+        best = min(abs(((a2 - f0 + n // 2) % n - n // 2) * 2 - ((a4 - f0 + n // 2) % n - n // 2))
+                   for a2 in fold(found[PADS[0]]) for a4 in fold(found[PADS[1]]))
+        linear = best <= 3 * NOTE_BINS
+        lines.append(f"  padding: the note moves {'LINEARLY with the pulses added' if linear else 'but not linearly'} "
+                     f"(mismatch {best} bins, folding allowed)")
+        metrics["pads"]["linear"] = bool(linear)
+    verdict = ("REPEATED: each program plays its own note, the same as in the archive" if repeated == n_pred
+               else "NOT repeated: the archive's notes belonged to those days" if repeated == 0
+               else f"PARTLY: {repeated} of {n_pred} notes repeated")
+    lines.append(f"Rule (the archive's notes, fixed before the run): {verdict}")
+    metrics["repeated"] = repeated
+    metrics["verdict"] = verdict
+    return lines, metrics

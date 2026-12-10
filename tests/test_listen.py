@@ -89,3 +89,65 @@ def test_from_run_round_trip_and_guard(tmp_path, capsys):
     run.write_text(json.dumps({"experiment": "listen", "backend": "Tuna-9", "job_ids": ["1"],
                                "counts": [{} for _ in shots], "meta": bad, "shots": [F.pack(s) for s in shots]}))
     assert main(["listen", "--from-run", str(run)]) == 2
+
+
+def _replay_shots(notes=True, pads=(5000, 10000), amp=0.03, seed=2):
+    """Bernoulli(1/2) streams; the archive's notes if `notes`; the padded ZZ shifted by pads[i] bins (q4 and q2)."""
+    rng = np.random.default_rng(seed)
+    n = L.REPLAY_SHOTS
+    t = np.arange(n)
+    out = []
+    for qc in L.replay_plan():
+        name = qc.name.split("-", 3)[3]
+        want = dict(L.NOTES.get(name, {}))
+        if "-pad" in name:
+            pad = int(name.rsplit("pad", 1)[1])
+            shift = dict(zip(L.PADS, pads, strict=True))[pad]
+            b = (L.NOTES["fdnc-bellp-direct-ZZ"][0] + shift) % n
+            want = {0: b, 1: b}
+        cols = []
+        for j in range(qc.num_clbits):
+            p = np.full(n, 0.5)
+            if notes and j in want:
+                p = p + amp * np.cos(2 * np.pi * want[j] * t / n + rng.uniform(0, 2 * np.pi))
+            cols.append(rng.random(n) < p)
+        out.append(np.stack(cols, axis=1))
+    return out
+
+
+def test_replay_programs_are_the_archive_programs_renamed():
+    plan = L.replay_plan()
+    assert len(plan) == (len(L.NOTES) + len(L.PADS)) * L.REPLAY_COPIES
+    assert [qc.name.split("-", 3)[3] for qc in plan[:len(L.NOTES)]] == list(L.NOTES)
+    base = next(qc for qc in plan if qc.name.endswith("-fdnc-bellp-direct-ZZ"))
+    pad = next(qc for qc in plan if qc.name.endswith("-pad4"))
+    assert sum(i.operation.name == "x" for i in pad.data) == 4
+    assert [i.operation.name for i in base.data if i.operation.name != "barrier"] == \
+           [i.operation.name for i in pad.data if i.operation.name not in ("barrier", "x")]
+    exp = X.listen_replay()
+    assert exp.shots == 131072 and exp.memory and exp.save_shots and exp.transpile["routing_method"] == "none"
+
+
+def test_replay_hears_the_archived_notes_and_a_linear_shift():
+    lines, m = L.analyze_replay(_replay_shots())
+    assert m["repeated"] == sum(len(v) for v in L.NOTES.values()) and "REPEATED" in lines[-1]
+    assert any("LINEARLY" in s for s in lines)
+
+
+def test_replay_without_notes_repeats_nothing_and_a_nonlinear_shift_is_flagged():
+    lines, m = L.analyze_replay(_replay_shots(notes=False))
+    assert m["repeated"] == 0 and "NOT repeated" in lines[-1]
+    lines, _ = L.analyze_replay(_replay_shots(pads=(5000, 7000)))
+    assert any("not linearly" in s for s in lines)
+
+
+def test_replay_from_run(tmp_path, capsys):
+    from qlab.cli import main
+
+    shots, exp = _replay_shots(), X.listen_replay()
+    run = tmp_path / "replay.json"
+    run.write_text(json.dumps({"experiment": "listen-replay", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": [{} for _ in shots], "meta": exp.meta, "shots": [F.pack(s) for s in shots]}))
+    assert main(["listen", "--replay", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == L.analyze_replay(shots)[0]
+    assert main(["listen", "--from-run", str(run)]) == 2

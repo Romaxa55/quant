@@ -57,7 +57,7 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "listen":
-            return X.listen()
+            return X.listen_replay() if args.replay else X.listen()
         case "whisper":
             if args.decoder and not args.message:
                 raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
@@ -326,7 +326,7 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
     try:
         data = json.loads(path.read_text())
         names = data.get("meta", {}).get("circuits")
-        if data.get("experiment") != "listen" or names != [qc.name for qc in exp.circuits]:
+        if data.get("experiment") != exp.name or names != [qc.name for qc in exp.circuits]:
             raise ValueError(f"{path.name} is not a run of these microphone circuits")
         if len(data.get("shots", [])) != len(names) or not all("bits_b64" in s for s in data["shots"]):
             raise ValueError(f"{path.name} has no per-shot data for every circuit")
@@ -337,7 +337,7 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
     if data.get("note"):
         print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
-    lines, _ = L.analyze(shots)
+    lines, _ = (L.analyze_replay if exp.name == "listen-replay" else L.analyze)(shots)
     print("\n".join(lines))
     return 0
 
@@ -521,6 +521,9 @@ def parser() -> argparse.ArgumentParser:
     li = sub.add_parser("listen", parents=[common],
                         help="quantum microphone: Tuna-9's per-shot noise, phase-sensitive against blind readout "
                              "(12 circuits x 131072 shots)")
+    li.add_argument("--replay", action="store_true",
+                    help="replay the archive's Bell programs (4-2-5) and check that each plays its archived note "
+                         "(16 circuits x 131072 shots)")
     li.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     wh = sub.add_parser("whisper", parents=[common],
                         help="a message to qubits nobody touches, carried by measurement crosstalk (no --message: "
