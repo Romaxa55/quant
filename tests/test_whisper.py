@@ -276,12 +276,20 @@ def test_beacon_guards_and_cli(tmp_path, capsys):
 
     from qlab.cli import main
 
+    dec = W.BEACON_DECODER
+    assert T == W.BEACON_T
     with pytest.raises(ValueError, match="too late"):
-        X.whisper_beacon("before", T, {1: 150.0, 6: -120.0}, now=T)
+        X.whisper_beacon("before", T, dec, now=T - 29 * 60)
+    assert len(X.whisper_beacon("before", T, dec, now=T - 31 * 60).circuits) == 32
     with pytest.raises(ValueError, match="not before"):
-        X.whisper_beacon("send", T, {1: 150.0, 6: -120.0}, now=T - 1)
-    exp = X.whisper_beacon("after", T, {1: 150.0, 6: -120.0}, now=T + 60)
+        X.whisper_beacon("send", T, dec, now=T - 1)
+    with pytest.raises(ValueError, match="new plan"):
+        X.whisper_beacon("send", T + 60, dec, now=T + 120)
+    with pytest.raises(ValueError, match="new plan"):
+        X.whisper_beacon("send", T, {1: 150.0, 6: -120.0}, now=T + 60)
+    exp = X.whisper_beacon("after", T, dec, now=T + 60)
     assert exp.meta["beacon"]["bits"] == W.time_bits(T) and len(exp.circuits) == 32
+    assert exp.memory and exp.save_shots
     assert main(["whisper", "--beacon", "before", "-s", "10"]) == 2
     assert "--beacon needs --at" in capsys.readouterr().err
     assert main(["whisper", "--at", "2026-12-11T02:00:00Z", "-s", "10"]) == 2
@@ -294,3 +302,8 @@ def test_beacon_guards_and_cli(tmp_path, capsys):
                                "counts": counts, "meta": exp.meta}))
     assert main(["whisper", "--from-run", str(run)]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == W.analyze_beacon(counts, T, "after")[0]
+    bad = dict(exp.meta, beacon=dict(exp.meta["beacon"], order=list(range(32))))
+    run.write_text(json.dumps({"experiment": "whisper-beacon-after", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": bad}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    assert "another bit order" in capsys.readouterr().err

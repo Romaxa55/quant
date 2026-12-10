@@ -295,8 +295,12 @@ def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | N
     import time as _time
 
     now = _time.time() if now is None else now
-    if kind == "before" and now >= at:
-        raise ValueError(f"listening before the beacon must happen before {W.utc(at)}; it is too late")
+    if at != W.BEACON_T or decoder != W.BEACON_DECODER:
+        raise ValueError(f"step 4's plan fixes the time {W.utc(W.BEACON_T)} and the decoder "
+                         + ",".join(f"{r}:{a:g}" for r, a in W.BEACON_DECODER.items()) + "; a new time needs a new plan")
+    if kind == "before" and now >= at - W.BEACON_MARGIN_S:
+        raise ValueError(f"listening before the beacon must start at least {W.BEACON_MARGIN_S // 60} minutes before "
+                         f"{W.utc(at)}; it is too late")
     if kind in ("send", "after") and now < at:
         raise ValueError(f"the beacon carries {W.utc(at)}: '{kind}' runs at that time or later, not before")
     if set(decoder) != set(W.RECEIVERS):
@@ -307,7 +311,7 @@ def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | N
         lines, metrics = W.analyze_beacon([r.counts for r in ex.results], at, kind)
         return Report("Whisper, step 4: a beacon with the time", lines, metrics)
 
-    return Experiment(f"whisper-beacon-{kind}", circuits, analyze, shots=8192,
+    return Experiment(f"whisper-beacon-{kind}", circuits, analyze, shots=8192, memory=True, save_shots=True,
                       transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
                                  "routing_method": "none"},
                       meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},

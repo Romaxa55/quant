@@ -359,7 +359,12 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     elif data["experiment"] == "whisper-controls":
         lines, _ = W.analyze_controls(data["counts"])
     elif data["experiment"].startswith("whisper-beacon-"):
-        lines, _ = W.analyze_beacon(data["counts"], meta["beacon"]["time"], meta["beacon"]["kind"])
+        b = meta["beacon"]
+        plan = [qc.name for qc in W.beacon_plan(b["kind"], b["time"], W.BEACON_DECODER)]
+        if b.get("order") != list(W.BEACON_ORDER) or meta.get("circuits") != plan:
+            print(f"error: {path.name} was built with another bit order or other circuits than this code", file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_beacon(data["counts"], b["time"], b["kind"])
     else:
         shots = None
         if data.get("shots") and all("bits_b64" in s for s in data["shots"]):

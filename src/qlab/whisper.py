@@ -424,6 +424,9 @@ def analyze_controls(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]
 # ---------------------------------------------------------------- step 4: a beacon with the time, heard before and after
 
 BEACON_BITS = 32  # Unix time in seconds, most significant bit first
+BEACON_T = 1796954400  # 2026-12-11 02:00:00 UTC: fixed in the README plan before any beacon run
+BEACON_DECODER = {1: 152.4, 6: -121.8}  # near vs none, from the repeat calibration (QI 996020-996027)
+BEACON_MARGIN_S = 30 * 60  # 'before' must start at least this long before T: batches go one after another
 BEACON_KINDS = ("before", "send", "after")
 LOUD = NEAR  # carrier: bit 1 = q3 measured mid-circuit, bit 0 = nothing in between; listening circuits are all bit 0
 # circuit k carries (or is compared with) bit BEACON_ORDER[k] of the time: a fixed shuffle (random.Random(20261211)),
@@ -510,7 +513,9 @@ def analyze_beacon(counts: Sequence[dict[str, int]], t: int, kind: str) -> tuple
             got[BEACON_ORDER[k]] = int(x > thr)  # more outcomes 0 = turned like bit 1
         heard = bits_time(got)
         agree = sum(a == b for a, b in zip(got, bits, strict=True))
-        if kind == "send":
+        if kind == "send" and r != RECEIVERS[0]:
+            verdict = "descriptive (the rule judges q1)"
+        elif kind == "send":
             verdict = ("the beacon got through now" if z > CONTROL_SIGMA
                        else "the beacon did NOT get through now: step 4 says nothing")
         else:
