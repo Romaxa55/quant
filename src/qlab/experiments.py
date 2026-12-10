@@ -11,6 +11,7 @@ from qiskit import QuantumCircuit
 from qlab import circuits as C
 from qlab import fdnc as F
 from qlab import phone as P
+from qlab import whisper as W
 from qlab.backends import Execution
 
 CLASSICAL_CHSH_BOUND = 2.0
@@ -236,3 +237,34 @@ def phone(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Expe
         meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],
               "counts_format": "classical bit i = Q,R,F,A,M,P for i = 0..5; bit 6 = Q's mid-circuit outcome"},
     )
+
+
+def whisper(message: str | None = None, decoder: dict[int, float] | None = None) -> Experiment:
+    """A message to untouched qubits through Tuna-9's measurement crosstalk; no message = the calibration."""
+    transpile = {"optimization_level": 1, "initial_layout": list(range(W.WIDTH)), "routing_method": "none"}
+    layout = {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR}
+    fmt = "classical bit 0 = the sender's mid-circuit outcome, bits 1, 2 = receivers " + ", ".join(
+        f"q{r}" for r in W.RECEIVERS)
+    if message is None:
+        circuits = W.calibration_plan()
+
+        def analyze_cal(ex: Execution) -> Report:
+            lines, metrics = W.analyze_calibration([r.counts for r in ex.results])
+            return Report("Whisper calibration: what measuring a neighbour does to untouched qubits", lines, metrics)
+
+        return Experiment("whisper-cal", circuits, analyze_cal, shots=8192, memory=True, save_shots=True,
+                          transpile=transpile,
+                          meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "counts_format": fmt})
+    if decoder is None or set(decoder) != set(W.RECEIVERS):
+        raise ValueError("a message needs the decoder angle of every receiver, from the calibration")
+    bits = W.to_bits(message)
+    circuits = W.message_plan(bits, decoder)
+
+    def analyze_msg(ex: Execution) -> Report:
+        shots = [r.bitstrings for r in ex.results] if all(r.bitstrings for r in ex.results) else None
+        lines, metrics = W.analyze_message([r.counts for r in ex.results], bits, shots)
+        return Report("Whisper: a message to qubits nobody touches", lines, metrics)
+
+    return Experiment("whisper", circuits, analyze_msg, shots=8192, memory=True, save_shots=True, transpile=transpile,
+                      meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "bits": bits,
+                            "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
