@@ -439,21 +439,40 @@ def test_only_transient_errors_are_retried(monkeypatch):
         t._wait(Job([OSError()] * B.RESULT_RETRIES), "7", ["7"])
 
 
+class _BrokenJob:
+    def __init__(self, broken):
+        self.broken = broken
+
+    def result(self, timeout=None):
+        if self.broken == "interrupt":
+            raise KeyboardInterrupt
+        if self.broken == "result":
+            raise ValueError("job failed on the platform")
+        return self
+
+    def get_counts(self, i):
+        raise ValueError("no counts")
+
+
 class _GoesOffline:
-    """A Tuna-9 stand-in that accepts `accept` batches and then goes offline, as in the sixth run."""
+    """A Tuna-9 stand-in that accepts `accept` batches and then goes offline, as in the sixth run.
+
+    broken: the accepted batches fail later instead ("result", "counts") or Ctrl+C comes while waiting ("interrupt").
+    """
 
     name, num_qubits = "Tuna-9", 9
 
-    def __init__(self, accept):
+    def __init__(self, accept, broken=None, error=None):
         from qiskit_aer import AerSimulator
 
-        self.sim, self.accept, self.calls = AerSimulator(), accept, 0
+        self.sim, self.accept, self.calls, self.broken = AerSimulator(), accept, 0, broken
+        self.error = error or RuntimeError("Tuna-9 is offline, jobs can't be submitted")
 
     def run(self, part, **opts):
         self.calls += 1
         if self.calls > self.accept:
-            raise RuntimeError("Tuna-9 is offline, jobs can't be submitted")
-        job = self.sim.run(part, **opts)
+            raise self.error
+        job = _BrokenJob(self.broken) if self.broken else self.sim.run(part, **opts)
         job.batch_job_id = 994745 + self.calls
         return job
 
@@ -468,7 +487,10 @@ def test_backend_going_offline_between_batches_gives_the_resume_hint(monkeypatch
         B.BackendTarget("qi:Tuna-9", _GoesOffline(1), is_hardware=True, max_circuits=2).run(circuits, 100)
     with pytest.raises(B.TargetError, match="batch 1 of 2") as first:
         B.BackendTarget("qi:Tuna-9", _GoesOffline(0), is_hardware=True, max_circuits=2).run(circuits, 100)
-    assert "submitted so far" not in str(first.value)
+    assert "submitted so far" not in str(first.value) and "may have been created" not in str(first.value)
+    with pytest.raises(B.TargetError, match="may have been created on the platform anyway"):
+        B.BackendTarget("qi:Tuna-9", _GoesOffline(1, error=OSError("connection reset")), is_hardware=True,
+                        max_circuits=2).run(circuits, 100)
 
     monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
         spec, _GoesOffline(1), is_hardware=True, max_circuits=2))
@@ -487,12 +509,22 @@ def test_resume_that_fails_again_lists_the_earlier_batches_too(monkeypatch, caps
     monkeypatch.setattr(cli, "fetch_qi_batches", lambda *a, **k: B.QIFetch(done, [], [], dict.fromkeys(done, 994700)))
     monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
         spec, _GoesOffline(0), is_hardware=True, max_circuits=2))
-    assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]) == 2
-    assert "submitted so far: 994700 (resume with --qi-batches)" in capsys.readouterr().err
-    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
-        spec, _GoesOffline(1), is_hardware=True, max_circuits=1))
-    assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]) == 2
-    assert "submitted so far: 994700,994746 (resume with --qi-batches)" in capsys.readouterr().err
+    resume = ["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]
+    assert cli.main(resume) == 2
+    err = capsys.readouterr().err
+    assert "submitting new batch 1 of 1" in err and "submitted so far: 994700 (resume with --qi-batches)" in err
+
+    def target(*args, **kw):
+        monkeypatch.setattr(cli, "make_target", lambda spec, **_: B.BackendTarget(
+            spec, _GoesOffline(*args, **kw), is_hardware=True, max_circuits=1))
+
+    for broken in (None, "result", "counts"):
+        target(1, broken)
+        assert cli.main(resume) == 2
+        assert "submitted so far: 994700,994746 (resume with --qi-batches)" in capsys.readouterr().err, broken
+    target(1, "interrupt")
+    assert cli.main(resume) == 130
+    assert "--qi-batches 994700,994746" in capsys.readouterr().out
 
 
 def test_run_without_per_shot_data_is_still_saved(tmp_path, monkeypatch):

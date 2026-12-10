@@ -108,9 +108,12 @@ class BackendTarget:
             try:
                 job = self.backend.run(part, **run_opts)
             except Exception as exc:  # e.g. the backend went offline between two batches
-                raise TargetError(f"submitting batch {n} of {len(starts)} to {self.backend.name}: "
-                                  f"{type(exc).__name__}: {exc}"
-                                  f"{self._resume_hint([*earlier_batches, *job_ids])}") from exc
+                # A network error may come after the platform accepted the batch: then it runs but has no id here.
+                lost = ("; the batch may have been created on the platform anyway: it is not listed, "
+                        "do not add it to --qi-batches" if _transient(exc) and self.spec.startswith("qi:") else "")
+                raise TargetError(f"submitting {'new ' if earlier_batches else ''}batch {n} of {len(starts)} "
+                                  f"to {self.backend.name}: {type(exc).__name__}: {exc}"
+                                  f"{self._resume_hint([*earlier_batches, *job_ids])}{lost}") from exc
             # QIJob.job_id() is always "" (JobV1 is built with an empty id); the real id is batch_job_id.
             job_id = str(getattr(job, "batch_job_id", None) or job.job_id())
             job_ids.append(job_id)
