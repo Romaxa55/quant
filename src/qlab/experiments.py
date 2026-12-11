@@ -335,6 +335,32 @@ def whisper_pair() -> Experiment:
                                              "circuit name), bits 1, 2 = receivers q1, q6"})
 
 
+def whisper_pause(k: bool = False) -> Experiment:
+    """Step 5 of whisper: does a measurement of q3 turn the receivers, or only the time it takes (wait of 800 ns)?
+    k: the second, descriptive run with two and three measurements of q3 in a row."""
+    circuits = W.pause_plan(k)
+
+    def analyze(ex: Execution) -> Report:
+        counts = [r.counts for r in ex.results]
+        lines, metrics = W.analyze_pause_k(counts) if k else W.analyze_pause(counts)
+        warning = W.pause_batch_warning(len(ex.job_ids), k) if ex.is_hardware else None
+        if warning:
+            lines.append(warning)
+            metrics["batch_warning"] = len(ex.job_ids)
+        title = "measurements in a row" if k else "measurement or pause"
+        return Report(f"Whisper, step 5: {title}", lines, metrics)
+
+    return Experiment("whisper-pause-k" if k else "whisper-pause", circuits, analyze, shots=W.PAUSE_SHOTS, memory=True,
+                      save_shots=True, max_batch=4,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "sender": W.PAUSE_SENDER},
+                            "circuits": [qc.name for qc in circuits],
+                            "pause": W.pause_meta(k),
+                            "counts_format": "classical bits 0-2 = q3's measurements in a row (k2, k3; meas: bit 0), "
+                                             "bits 3, 4 = receivers q1, q6"})
+
+
 def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
     """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
     import time as _time

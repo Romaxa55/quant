@@ -66,8 +66,9 @@ def _build(args) -> X.Experiment:
                                  f"{args.shots}")
             return X.listen_replay()
         case "whisper":
-            if sum(map(bool, (args.message, args.controls, args.beacon, args.pair))) > 1:
-                raise ValueError("--message, --controls, --pair and --beacon are runs of their own: give one of them")
+            if sum(map(bool, (args.message, args.controls, args.beacon, args.pair, args.pause, args.pause_k))) > 1:
+                raise ValueError("--message, --controls, --pair, --pause, --pause-k and --beacon are runs of their own: "
+                                 "give one of them")
             if args.decoder and not (args.message or args.beacon):
                 raise ValueError("--decoder goes with --message or --beacon; without them whisper runs the calibration")
             if bool(args.at) != bool(args.beacon):
@@ -77,6 +78,10 @@ def _build(args) -> X.Experiment:
                 return X.whisper_controls()
             if args.pair:
                 return X.whisper_pair()
+            if args.pause or args.pause_k:
+                if args.shots and args.shots != W.PAUSE_SHOTS:
+                    raise ValueError(f"step 5's plan fixes {W.PAUSE_SHOTS} shots per circuit, not {args.shots}")
+                return X.whisper_pause(k=args.pause_k)
             if args.beacon:
                 if not args.decoder:
                     raise ValueError("--beacon needs --decoder (near vs none, from the calibration)")
@@ -384,8 +389,9 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     try:
         data = json.loads(path.read_text())
         meta = data.get("meta", {})
-        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls", "whisper-pair",
-                                           *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS)) or "whisper" not in meta):
+        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls", "whisper-pair", "whisper-pause",
+                                           "whisper-pause-k", *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS))
+                or "whisper" not in meta):
             raise ValueError(f"{path.name} is not a whisper run")
         if len(data["counts"]) != len(meta.get("circuits", [])):
             raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(meta.get('circuits', []))} circuits")
@@ -411,6 +417,17 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
         if data.get("is_hardware") and len(data.get("job_ids", [])) != W.PAIR_BATCHES:
             lines.append(f"warning: {len(data.get('job_ids', []))} batches instead of {W.PAIR_BATCHES}: the ABBA groups "
                          "may be split between batches; the verdicts are unclear until the grouping is checked")
+    elif data["experiment"] in ("whisper-pause", "whisper-pause-k"):
+        k = data["experiment"] == "whisper-pause-k"
+        if (meta.get("circuits") != [qc.name for qc in W.pause_plan(k)] or meta.get("pause") != W.pause_meta(k)
+                or any(sum(c.values()) != W.PAUSE_SHOTS for c in data["counts"])):
+            print(f"error: {path.name} was built with other circuits, order, waits, rules or shots than this code",
+                  file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_pause_k(data["counts"]) if k else W.analyze_pause(data["counts"])
+        warning = W.pause_batch_warning(len(data.get("job_ids", [])), k) if data.get("is_hardware") else None
+        if warning:
+            lines.append(warning)
     elif data["experiment"].startswith("whisper-beacon-"):
         b = meta["beacon"]
         plan = [qc.name for qc in W.beacon_plan(b["kind"], b["time"], W.BEACON_DECODER)]
@@ -591,6 +608,12 @@ def parser() -> argparse.ArgumentParser:
                     help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
     wh.add_argument("--pair", action="store_true",
                     help="step 3b: does measuring q3 leave q6 elsewhere than measuring q5 does (160 circuits, batches of 4)")
+    wh.add_argument("--pause", action="store_true",
+                    help="step 5: does a measurement of q3 turn the receivers, or only the 800 ns it takes (wait on every "
+                         "qubit instead; 128 circuits, batches of 4)")
+    wh.add_argument("--pause-k", action="store_true",
+                    help="step 5, second run (descriptive): do the turns of two and three measurements of q3 in a row "
+                         "add up (64 circuits, batches of 4)")
     wh.add_argument("--beacon", choices=W.BEACON_KINDS,
                     help="step 4: listen before the time --at, send that time at that time, listen after; "
                          "needs --at and --decoder (near vs none)")
