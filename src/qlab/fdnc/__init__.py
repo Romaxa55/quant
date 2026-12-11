@@ -49,8 +49,8 @@ Variants:
     fx-*       run 8 (docs/kalai/run-8.md, plan_factorial, factorial.py): untwirled copies, A=|0>, with or without
                CX(A,M), CX(M,B) (fx-gate*, fx-mid / fx-idle) and with M measured or A, M, B waiting as long instead (fx-*mid /
                fx-gate, fx-idle); fx-gate-mid is mediated-barrier. Setting.m_pattern, fixed per copy, gives M its state
-               where it is not measured; Setting.e_pattern, drawn apart, gives B the X that CX(M,B) would give it
-               where there is no CX. lam of the full round is split into idle, measurement, gates, together
+               where it is not measured; where there is no CX, Setting.e_pattern gives B a fixed echo, X in rounds 2,
+               4, 6. lam of the full round is split into idle, measurement, gates, together
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.

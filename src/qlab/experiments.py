@@ -229,8 +229,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     if factorial:
         extra["witness"] = (f"run 8: {factorial} untwirled copies per k and preparation of fx-gate-mid, fx-mid, "
                             "fx-gate, fx-idle (with or without CX(A,M), CX(M,B); M measured or A, M, B waiting "
-                            f"{F.MEAS_CYCLES} cycles; M's state by a pattern per copy where M is not measured, B's echo "
-                            "by another where there is no CX); spam copies; no direct gate")
+                            f"{F.MEAS_CYCLES} cycles; M's state by a pattern per copy where M is not measured, a fixed "
+                            "echo of B in rounds 2, 4, 6 where there is no CX); spam copies; no direct gate")
         extra["factorial"] = {"copies": factorial, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
                               "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                               "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}

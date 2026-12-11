@@ -27,8 +27,8 @@ WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twi
 
 # Run 8 (docs/kalai/run-8.md): untwirled copies, A=|0>, with or without the CX, with M measured or waiting instead.
 # fx-gate-mid is mediated-barrier. Where M is not measured its state follows a pattern fixed per copy (m_pattern); where
-# there is no CX, B gets X as CX(M,B) would give it, by another pattern (e_pattern), so B's echo is distributed alike in
-# all four and goes with M's state only where CX(M,B) ties them.
+# there is no CX, B gets a fixed echo, X in rounds 2, 4, 6, ... (e_pattern), so B's echo goes with M's state only where
+# CX(M,B) ties them.
 FACTORIAL = ("fx-gate-mid", "fx-mid", "fx-gate", "fx-idle")
 MEAS_CYCLES = 40  # 800 ns: as long as a mid-circuit measurement on Tuna-9 (docs/tuna9-notes.md, step 5 of whisper)
 GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A,M) and CX(M,B); an estimate)
@@ -91,36 +91,34 @@ class Setting:
         """M is measured every round and the target is B: the mediated witnesses, mid-only, fx-gate-mid, fx-mid."""
         return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid")
 
-    def _fx_pattern(self, tag: str) -> tuple[int, ...]:
-        """0 in round 1, then the k - 1 bits of one of the 2^(k-1) patterns: copy t takes number t (cyclically) of
-        them, in an order shuffled per tag, k and preparation. With copies a multiple of 2^(k-1) the copies run through
-        every pattern equally often, so the covariance between copies is that of independent fair bits per round, the
-        same as with M measured, not of a sample of them (plan_factorial checks the multiple)."""
+    @property
+    def m_pattern(self) -> tuple[int, ...]:
+        """Run 8, fx-gate and fx-idle (M not measured): M's state in each round as it would be if M were measured: |0>
+        in round 1 (M starts there), then the k - 1 bits of one of the 2^(k-1) patterns. Copy t takes number t
+        (cyclically) of them, in an order shuffled per k and preparation, the same for both families. With copies a
+        multiple of 2^(k-1) the copies run through every pattern equally often, so the covariance between copies is that
+        of independent fair bits per round, as with M measured, not of a sample of them (plan_factorial checks the
+        multiple). In fx-gate-mid and fx-mid M's state is the outcome of its last measurement, different in every
+        shot."""
+        if self.variant not in ("fx-gate", "fx-idle"):
+            return ()
         free = self.rounds - 1
         order = list(range(2 ** free))
-        random.Random(f"{tag}:k{self.rounds}-{self.sa}{self.sb}").shuffle(order)
+        random.Random(f"fdnc-fx:k{self.rounds}-{self.sa}{self.sb}").shuffle(order)
         v = order[self.instance % len(order)]
         return (0, *((v >> j) & 1 for j in range(free)))
 
     @property
-    def m_pattern(self) -> tuple[int, ...]:
-        """Run 8, fx-gate and fx-idle (M not measured): M's state in each round as it would be if M were measured, |0>
-        in round 1 (M starts there), then |0> or |1>, each pattern equally often over the copies (_fx_pattern). Fixed
-        per k, preparation and copy number; copy t of the two families gets the same. X at the start of a round puts M there. In fx-gate-mid and fx-mid M's state is the
-        outcome of its last measurement, different in every shot."""
-        if self.variant not in ("fx-gate", "fx-idle"):
-            return ()
-        return self._fx_pattern("fdnc-fx")
-
-    @property
     def e_pattern(self) -> tuple[int, ...]:
-        """Run 8, fx-mid and fx-idle (no CX): the rounds where B gets an X, distributed as the X that CX(M,B) gives B
-        when M is in |1> (B's echo: B waits in an X eigenstate, so the X turns the sign of the phase it gathers and
-        nothing else). Never in round 1, then each pattern equally often over the copies. Shuffled apart from m_pattern: B's echo goes with M's state
-        exactly where CX(M,B) ties them, in fx-gate-mid and fx-gate, so that tie belongs to the gates part."""
+        """Run 8, fx-mid and fx-idle (no CX): the rounds where B gets an X, its echo (B waits in an X eigenstate, so the
+        X turns the sign of the phase B gathers and nothing else): rounds 2, 4, 6, ..., the same in every copy, a full
+        spin echo at even k. Fixed, not drawn: B's echo then goes with M's state exactly where CX(M,B) ties them
+        (fx-gate-mid, fx-gate), and nowhere else; that tie, and the echo's distribution (random with the CX, fixed
+        without), go with the CX, into the gates part. Per-copy echo patterns would have to be paired with M's in
+        fx-idle, and 32 copies cannot pair them evenly."""
         if self.variant not in ("fx-mid", "fx-idle"):
             return ()
-        return self._fx_pattern("fdnc-fx-echo")
+        return tuple(i % 2 for i in range(self.rounds))
 
     @property
     def n_mid(self) -> int:
@@ -310,9 +308,9 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
                 # fx-gate, fx-idle: M into m_pattern's state for this round, a pulse of its own in both (the barrier
                 # keeps the transpiler from merging it into the CX): M's X pulses go with "M not measured"
                 o += [("x", m), ("barrier", a, m, b)]
-            if ep and ep[i]:
-                o.append(("x", b))  # fx-mid, fx-idle: B's echo by e_pattern, apart from M's state
             o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", GATE_FILL, a, m, b)]
+            if ep and ep[i]:
+                o.append(("x", b))  # fx-mid, fx-idle: B's echo, after its wait, about where CZ(M,B) would give it
             o.append(("barrier", a, m, b))
             o += [("mid", m, i)] if s.mid_measured else [("wait", MEAS_CYCLES, a, m, b)]
             o.append(("joint", a, b))

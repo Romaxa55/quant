@@ -1,6 +1,7 @@
 """Run 8 (docs/kalai/run-8.md): what the joint part of the untwirled copies needs. Four families of copies, A=|0>:
-with or without CX(A,M) and CX(M,B), with M measured or A, M, B waiting as long instead (Setting.m_pattern and
-e_pattern keep M's state and B's echo distributed alike, and tied to each other only where CX(M,B) ties them). lam of
+with or without CX(A,M) and CX(M,B), with M measured or A, M, B waiting as long instead (Setting.m_pattern keeps M's
+state distributed alike; Setting.e_pattern, a fixed echo of B without the CX, leaves B's echo tied to M's state only
+where CX(M,B) ties them). lam of
 each family; lam of the full round split into four parts (idle, what M's measurement adds, what the CX add, what they
 add only together); and, where M is measured, lam given a linear model of M's own record."""
 
@@ -44,7 +45,8 @@ PARTS = (
 PART_SIGMA = 3.0  # a part names a source in the verdict from this many sigma (four parts are read)
 RECORD_READ_SIGMA = 3.0  # the record's share of lam is read only when that lam itself is this clear
 CARRIED_SHARE = 0.5  # M's record "carries" lam if removing what it predicts takes away more than this share
-IDENTICAL = "fx-gate-mid"  # the one family of identical copies: drift between circuits is checked on it
+IDENTICAL = "fx-gate-mid"  # identical copies, the full round: drift between circuits is checked on it
+SAME_CIRCUIT = (IDENTICAL, "fx-mid")  # copies with no pattern of M's state: their spread is drift (printed)
 LAG_SIGMA = 3.0  # outcomes correlated across consecutive shots beyond this: bursts or fast drift, the family blocked
 
 
@@ -70,7 +72,7 @@ def _echo_count(mm: np.ndarray) -> np.ndarray:
 def _record_design(mm: np.ndarray, echo: bool = True) -> np.ndarray:
     """A linear model of M's record: a constant, every outcome, every product of consecutive outcomes, and with echo
     one column per value of B's net echo count (_echo_count; in fx-gate-mid the main known path from M's record to
-    x_B, through B's phase; in fx-mid B's echo follows e_pattern, not the record). Columns may be collinear:
+    x_B, through B's phase; in fx-mid B's echo is fixed, not the record). Columns may be collinear:
     _given_record counts the rank."""
     k = mm.shape[1]
     cols = [np.ones(len(mm))] + [mm[:, i] for i in range(k)] + [mm[:, i] * mm[:, i + 1] for i in range(k - 1)]
@@ -261,8 +263,7 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
              "Run 8: where the joint part of the untwirled copies comes from. A=|0>; with or without CX(A,M), "
              "CX(M,B); M measured, or A, M and B waiting as long (wait 40 cycles = 800 ns); where M is not measured "
-             "its state, and where there is no CX B's echo, follow patterns per copy, drawn apart (tied only by "
-             "CX(M,B)).",
+             "its state follows a pattern per copy; where there is no CX, B gets a fixed echo (X in rounds 2, 4, 6).",
              "lam = joint flip weight per round: covariance of the mixture of a family's copies, slope over k >= 1, "
              "error from the spread between copies (jackknife).",
              f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]
@@ -307,7 +308,7 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
                      + "  ".join(f"k={k}: {cur.zx[k]:.3f}" for k in sorted(cur.zx)))
         lines.append("    per preparation " + "  ".join(f"{key}: {val:+.5f}" for key, (val, _) in per.items())
                      + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f}"
-                     f"   {'drift' if v == IDENTICAL else 'spread of the copies (they differ by pattern)'} between "
+                     f"   {'drift' if v in SAME_CIRCUIT else 'spread of the copies (they differ by pattern)'} between "
                      f"circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
         if dropped:
             lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
@@ -366,7 +367,7 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
     metrics["verdict"] = lines[-1]
 
     lines.append("Secondary: lam given a linear model of M's record (z_A and x_B regressed, per circuit, on M's "
-                 "outcomes, products of consecutive outcomes and B's net echo count; k >= 1, no k=0):")
+                 "outcomes, products of consecutive outcomes and, with the CX, B's net echo count; k >= 1, no k=0):")
     for v in FACTORIAL:
         if Setting(v, 1).mid_measured and v in curves:
             pos = [k for k in ks if k >= 1]

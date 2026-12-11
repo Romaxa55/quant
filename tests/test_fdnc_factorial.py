@@ -53,15 +53,15 @@ def test_patterns():
         every = sorted((0, *((v >> j) & 1 for j in range(k - 1))) for v in range(n))
         for sa, sb in A0:
             idle = [F.Setting("fx-idle", k, sa, sb, instance=t) for t in range(2 * n)]
-            for pats in ([s.m_pattern for s in idle], [s.e_pattern for s in idle]):
-                # the copies run through every pattern equally often (M starts in |0>, no echo in round 1): the
-                # covariance between copies is that of independent fair bits, not of a sample of them
-                assert sorted(pats[:n]) == sorted(pats[n:]) == every
-            for t, s in enumerate(idle):  # M's state shared by fx-gate and fx-idle, B's echo by fx-mid and fx-idle
+            pats = [s.m_pattern for s in idle]
+            # the copies run through every pattern of M's state equally often (M starts in |0>): the covariance
+            # between copies is that of independent fair bits, not of a sample of them
+            assert sorted(pats[:n]) == sorted(pats[n:]) == every
+            for t, s in enumerate(idle):  # M's state shared by fx-gate and fx-idle
                 assert F.Setting("fx-gate", k, sa, sb, instance=t).m_pattern == s.m_pattern
-                assert F.Setting("fx-mid", k, sa, sb, instance=t).e_pattern == s.e_pattern
-    idle = [F.Setting("fx-idle", 6, 0, 1, instance=t) for t in range(32)]
-    assert sum(s.m_pattern == s.e_pattern for s in idle) < 4  # shuffled apart, not tied
+                # without the CX B's echo is fixed, the same in every copy: not tied to M's state
+                assert s.e_pattern == F.Setting("fx-mid", k, sa, sb, instance=t).e_pattern == \
+                    tuple(i % 2 for i in range(k))
 
 
 def test_round_ops():
@@ -81,8 +81,9 @@ def test_round_ops():
         m_x = [i for i, op in enumerate(ops) if op == ("x", m)]
         assert len(m_x) == (0 if s.mid_measured else sum(mp[i] != (mp[i - 1] if i else 0) for i in range(3)))
         assert all(ops[i + 1] == ("barrier", a, m, b) for i in m_x)  # a pulse of its own, not merged into the CX
-        b_x = sum(op == ("x", b) for op in ops) - 1  # B's preparation in |-> is one X
-        assert b_x == (0 if s.gates else sum(ep))  # without CX: B's echo by e_pattern
+        b_x = [i for i, op in enumerate(ops) if op == ("x", b)][1:]  # B's preparation in |-> is one X
+        assert len(b_x) == (0 if s.gates else sum(ep))  # without CX: B's fixed echo, rounds 2, 4, ...
+        assert all(ops[i - 1] == ("wait", F.GATE_FILL, a, m, b) for i in b_x)  # after its wait, as CZ(M,B) would
         assert ops[-2:] == [("mz", a, s.n_mid), ("mx", b, s.n_mid + 1)]
         assert s.n_clbits == s.n_mid + 2
         assert F.circuit(s, TRIPLE).count_ops().get("delay", 0) == 3 * len(waits)
@@ -215,18 +216,21 @@ def _net(echo: np.ndarray) -> np.ndarray:
     return (1 - 2 * (after % 2)).sum(axis=1)
 
 
-def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, joint=None, drift=0.0, burst=(), pa=0.004, pb=0.01):
+def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, psi_deg=0.0, joint=None, drift=0.0, burst=(), pa=0.004,
+               pb=0.01):
     """Outcomes of a run 8 plan drawn from a model, not from stim (stim has no faults that depend on a state):
     - A and B flip apart every round (pa, pb);
-    - eps: A flips in every round in which M is in |0>, and B's phase turns by phi per unrefocused window: a common
-      cause through M's state and B's echo, no joint event. B's echo is M's state where CX(M,B) ties them (fx-gate-mid
-      per shot, fx-gate by m_pattern), e_pattern where there is no CX;
+    - eps: A flips in every round in which M is in |0>; B's phase turns by phi per window, and by +-psi with M's
+      state (as a ZZ coupling would), each window's turn reversed by every later echo of B. With phi: a common cause
+      through B's echo, which is M's state where CX(M,B) ties them (fx-gate-mid per shot, fx-gate by m_pattern) and
+      fixed where there is no CX; with psi: a common cause through M's state itself, in every family. No joint
+      event;
     - joint: family -> probability per round that A and B flip together; burst: families whose joint flips come in
       runs of consecutive shots;
     - drift: half of the fx-gate-mid circuits get an error rate (A and B apart) growing with k."""
     rng = np.random.default_rng(seed)
     joint = joint or {}
-    phi = np.radians(phi_deg)
+    phi, psi = np.radians(phi_deg), np.radians(psi_deg)
     out = []
     for s in plan:
         n = shots
@@ -244,7 +248,8 @@ def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, joint=None, drift=0.0, b
         mstate = meas if s.mid_measured else np.tile(np.array(s.m_pattern), (n, 1))
         echo = mstate if s.gates else np.tile(np.array(s.e_pattern), (n, 1))
         flip_a = rng.random(n) < 1 - (1 - eps) ** (1 - mstate).sum(axis=1)
-        flip_b = rng.random(n) >= (1 + np.cos(phi * _net(echo))) / 2
+        sign = 1 - 2 * ((np.cumsum(echo[:, ::-1], axis=1)[:, ::-1] - echo) % 2)
+        flip_b = rng.random(n) >= (1 + np.cos((sign * (phi + psi * (1 - 2 * mstate))).sum(axis=1))) / 2
         flip_a ^= rng.random(n) < (1 - (1 - 2 * pa) ** k) / 2
         flip_b ^= rng.random(n) < (1 - (1 - 2 * pb) ** k) / 2
         j = joint.get(s.variant, 0.0)
@@ -263,17 +268,19 @@ def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, joint=None, drift=0.0, b
     return out
 
 
-def test_common_cause_through_m_and_b_echo_is_not_together():
-    """A depends on M's state, B's phase on its echo, no joint event (the first review's toy). B's echo goes with M's
-    state only where CX(M,B) ties them, and the copies run through every pattern: the full round and CX with M waiting
-    see the same covariance, and nothing lands in 'together'."""
+@pytest.mark.parametrize("path", [{"phi_deg": 30}, {"psi_deg": 20}], ids=["through-b-echo", "through-m-state"])
+def test_common_cause_is_not_together(path):
+    """A depends on M's state, B's phase on its echo (the review's toy) or on M's state itself; no joint event. The
+    echo goes with M's state only where CX(M,B) ties them, and the copies run through every pattern of M's state:
+    M measured (per shot) and M waiting (per copy) see the same covariance, and nothing lands in 'together'."""
     plan = F.plan_factorial((1, 2, 4), 8)
-    res = F.analyze(plan, _synthetic(plan, 16384, 1, eps=0.01, phi_deg=30), (4, 2, 5), window=4096)
-    gm, gate = res.metrics["fx-gate-mid"], res.metrics["fx-gate"]
-    assert gm["lam"] > 5 * gm["lam_se"]
-    assert abs(gm["lam"] - gate["lam"]) < 3 * math.hypot(gm["lam_se"], gate["lam_se"])
-    assert abs(res.metrics["parts"]["together"]["sigma"]) < 2
-    assert "together" not in res.metrics["verdict"], res.metrics["verdict"]
+    res = F.analyze(plan, _synthetic(plan, 16384, 1, eps=0.01, **path), (4, 2, 5), window=4096)
+    m = res.metrics
+    for full, waits in (("fx-gate-mid", "fx-gate"), ("fx-mid", "fx-idle")):
+        assert abs(m[full]["lam"] - m[waits]["lam"]) < 3 * math.hypot(m[full]["lam_se"], m[waits]["lam_se"])
+    assert abs(m["fx-gate-mid"]["lam"]) > 3 * m["fx-gate-mid"]["lam_se"]  # the common cause is there
+    assert abs(m["parts"]["together"]["sigma"]) < 2
+    assert "together" not in m["verdict"], m["verdict"]
 
 
 ALL = dict.fromkeys(F.FACTORIAL, 0.003)
