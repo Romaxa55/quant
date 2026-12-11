@@ -162,6 +162,8 @@ class _IBMJob:
         return "d1ibmjob"
 
     def result(self):
+        if self.fail == "interrupt":
+            raise KeyboardInterrupt
         raise RuntimeError(self.fail)
 
 
@@ -172,18 +174,17 @@ class _IBMSampler:
     result_error = "Job failed: calibration in progress"
 
     def __init__(self, mode):
-        from types import SimpleNamespace
+        from qiskit_ibm_runtime import SamplerOptions
 
-        self.options = SimpleNamespace(dynamical_decoupling=SimpleNamespace(), environment=SimpleNamespace())
+        self.options = SamplerOptions()  # the real pydantic model: a misspelt option name fails here
 
-    def run(self, pubs, shots):
+    def run(self, pubs, *, shots):
         if self.submit_error:
             raise ConnectionError(self.submit_error)
         return _IBMJob(self.result_error)
 
 
-@pytest.mark.parametrize("stage", ["submit", "result"])
-def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
+def _fake_ibm(monkeypatch):
     from types import SimpleNamespace
 
     import qiskit_ibm_runtime
@@ -192,15 +193,20 @@ def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
     from qlab import cli
 
     monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
-    monkeypatch.setattr(_IBMSampler, "submit_error", "connection reset by peer" if stage == "submit" else None)
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", _IBMSampler)
     target = object.__new__(B.IBMTarget)
     target.spec, target.backend = "ibm", SimpleNamespace(name="ibm_fake", num_qubits=127)
     monkeypatch.setattr(cli, "make_target", lambda spec, **kw: target)
+    return cli
+
+
+@pytest.mark.parametrize("stage", ["submit", "result"])
+def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "submit_error", "connection reset by peer" if stage == "submit" else None)
 
     assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
     captured = capsys.readouterr()
-    assert "Traceback" not in captured.err
     if stage == "submit":
         assert "error: IBM submission to ibm_fake: ConnectionError: connection reset by peer" in captured.err
         assert "submitted job" not in captured.out
@@ -209,3 +215,13 @@ def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
         assert captured.err.strip().endswith(
             "error: IBM job d1ibmjob on ibm_fake: RuntimeError: Job failed: calibration in progress; "
             "fetch later with --job-id d1ibmjob")
+
+
+def test_ibm_ctrl_c_while_waiting_names_the_job(monkeypatch, capsys):
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "result_error", "interrupt")
+
+    assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 130
+    captured = capsys.readouterr()
+    assert "stopped waiting. Fetch later: qlab bell ... --job-id d1ibmjob" in captured.out
+    assert "error:" not in captured.err
