@@ -149,9 +149,10 @@ def _fdnc_from_run(args) -> int:
     """Re-analyse a saved run (open data); with --use-rounds, only those k of the witness are used."""
     path = Path(args.from_run)
     try:
-        if args.phase_robust_bell or args.mid_barrier or args.mid_only or args.twirl or args.copies is not None:
-            raise ValueError("--phase-robust-bell, --mid-barrier, --mid-only, --twirl and --copies choose the circuits "
-                             "of a new run; a saved run is analysed with the circuits it has")
+        if args.phase_robust_bell or args.mid_barrier or args.mid_only or args.twirl or args.copies is not None \
+                or args.twirl_window_a != "IXYZ":
+            raise ValueError("--phase-robust-bell, --mid-barrier, --mid-only, --twirl, --copies and --twirl-window-a "
+                             "choose the circuits of a new run; a saved run is analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None

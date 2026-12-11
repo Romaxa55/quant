@@ -21,6 +21,9 @@ MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 Op = tuple
 
 
+WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
+
+
 @dataclass(frozen=True)
 class Setting:
     variant: str  # one of WITNESSES | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
@@ -30,6 +33,10 @@ class Setting:
     basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
     instance: int = -1  # >= 0: one of several instances of the same setting (twirled; copies in a twirl run)
     window_a: str = "IXYZ"  # twirled: the Paulis A may get in M's measurement window ("IZ": A waits there in |sa>)
+
+    def __post_init__(self):
+        if self.window_a not in WINDOWS_A or (self.window_a != "IXYZ" and self.variant != "twirled"):
+            raise ValueError(f"window_a {self.window_a!r}: one of {WINDOWS_A}, and other than IXYZ only when twirled")
 
     @property
     def name(self) -> str:
@@ -106,7 +113,6 @@ def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, 
 
 
 TWIRL_MIN, COPIES_MIN = 8, 4  # instances per cell: the error of the mixture comes from their spread (jackknife)
-WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
 
 
 def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[Sequence[int]] = SIGNS,

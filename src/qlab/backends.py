@@ -191,6 +191,7 @@ class QIFetch:
     pending: list[str]  # circuit names still queued or running
     source: dict[str, int] = field(default_factory=dict)  # circuit name -> batch it was taken from
     rejected_files: int = 0  # completed jobs that ran a different file than this code submits
+    foreign: list[str] = field(default_factory=list)  # circuit names in the batches that this experiment does not have
 
 
 def qi_circuit_files(circuits: Sequence[QuantumCircuit], backend, options: dict | None = None) -> dict[str, str]:
@@ -208,6 +209,7 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
     source: dict[str, int] = {}
     notes: list[str] = []
     pending: list[str] = []
+    foreign: list[str] = []
     rejected = 0
 
     def bits(value: str, name: str) -> str:
@@ -216,6 +218,7 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
     for r in records:
         where = f"batch {r.batch} job {r.job}"
         if r.name not in width:
+            foreign.append(r.name)
             notes.append(f"{where}: circuit {r.name!r} is not part of this experiment")
         elif r.status in ("planned", "running"):
             pending.append(r.name)
@@ -238,7 +241,7 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
     if rejected and not found:
         notes.append("every finished job ran a different file: if the batches are the right ones, Qiskit or the "
                      "backend's Target changed since they were submitted; resubmitting all of them")
-    return QIFetch(found, notes, pending, source, rejected)
+    return QIFetch(found, notes, pending, source, rejected, foreign)
 
 
 def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit], *,

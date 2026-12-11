@@ -359,6 +359,10 @@ def test_iz_window_keeps_a_in_its_prepared_state_while_m_is_measured():
         F.setting_from_name("fdnc-mediated-barrier-k2-0+-t1-iz")
     with pytest.raises(ValueError, match="A's window Paulis"):
         F.plan_twirl((1, 2), 8, 4, preps=A0, window_a="XZ")
+    with pytest.raises(ValueError, match="other than IXYZ only when twirled"):
+        F.Setting("mediated-barrier", 2, 0, 0, instance=1, window_a="IZ")
+    with pytest.raises(ValueError, match="one of"):
+        F.Setting("twirled", 2, 0, 0, instance=1, window_a="XY")
 
     seen_iz, seen_full = set(), set()
     for s in tw:
@@ -381,6 +385,9 @@ def test_iz_window_keeps_a_in_its_prepared_state_while_m_is_measured():
             assert (z == 1).all() and (x == 1).all(), s.name
     res = F.analyze(plan, F.simulate(plan, TRIPLE, TUNA_LIKE, 10_000, seed=4), TRIPLE)
     assert res.metrics["verdict_witness"] == "twirled" and abs(res.metrics["lam_sigma"]) < 3
+    assert any(line.startswith("In M's measurement window A gets only I or Z") for line in res.lines)
+    full = F.analyze(TWIRL_PLAN, F.simulate(TWIRL_PLAN, TRIPLE, TUNA_LIKE, 4000, seed=5), TRIPLE)
+    assert not any("A gets only I or Z" in line for line in full.lines)
 
     exp = X.fdnc(TRIPLE, [1, 2, 4], preps=A0, phase_bell=True, twirl=8, copies=4, twirl_window_a="IZ")
     assert exp.meta["settings"] == [s.name for s in plan]

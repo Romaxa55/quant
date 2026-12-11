@@ -235,6 +235,9 @@ def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], trip
              "mixture of its instances, slope over k >= 1, error from the spread between instances (jackknife); "
              "sigma = the normal sigma with the same tail as that t statistic.",
              f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]
+    if any(s.variant == "twirled" and s.window_a == "IZ" for s in settings):
+        lines.append("In M's measurement window A gets only I or Z: A waits there in its prepared state, and that "
+                     "window is twirled on A by Z only (docs/kalai/run-7b-iz.md).")
     metrics: dict = {"triple": [a, m, b], "window": window, "verdict_witness": "twirled",
                      "preparations": [_prep_key(*p) for p in preps]}
     flags: list[str] = []  # block the verdict

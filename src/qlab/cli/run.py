@@ -150,6 +150,10 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
         raise TargetError("circuit names are not unique; cannot match earlier results")
     got = fetch_qi_batches(ids, exp.circuits, expected=qi_circuit_files(exp.circuits, target.backend, exp.transpile),
                            backend_type_id=getattr(target.backend, "id", None))
+    if got.foreign:
+        raise TargetError(f"{len(got.foreign)} job(s) in --qi-batches ran circuits this command does not build (e.g. "
+                          f"{got.foreign[0]}): other flags than the run had (--twirl-window-a?) or other batches; "
+                          "not mixing two plans in one run")
     found = got.found
     exp.meta["qi_resumed_from"] = dict(got.source)  # circuit -> earlier batch; the rest ran in this invocation
     for note in got.notes:

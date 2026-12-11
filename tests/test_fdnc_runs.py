@@ -88,6 +88,28 @@ def test_resume_uses_only_jobs_that_ran_this_exact_file():
         match_qi_jobs([_rec(a), _rec(a, batch=2)], exp.circuits, expected)
 
 
+def test_resume_refuses_batches_of_another_plan(monkeypatch):
+    from types import SimpleNamespace
+
+    from qlab.backends import TargetError, match_qi_jobs
+    from qlab.cli import run as R
+
+    iz = X.fdnc(TRIPLE, [1, 2], preps=((0, 0), (0, 1)), phase_bell=True, twirl=8, copies=4, twirl_window_a="IZ")
+    full = X.fdnc(TRIPLE, [1, 2], preps=((0, 0), (0, 1)), phase_bell=True, twirl=8, copies=4)
+    records = [_rec(qc.name, job=i) for i, qc in enumerate(iz.circuits)]
+    got = match_qi_jobs(records, full.circuits, {qc.name: "ok" for qc in full.circuits})
+    assert len(got.foreign) == 32 and all(n.endswith("-iz") for n in got.foreign)  # the twirled circuits
+    assert len(got.found) == len(full.circuits) - 32  # copies, spam and Bell have the same names and files
+    assert match_qi_jobs(records, iz.circuits, {qc.name: "ok" for qc in iz.circuits}).foreign == []
+
+    monkeypatch.setattr(R, "qi_circuit_files", lambda *a, **k: {})
+    monkeypatch.setattr(R, "fetch_qi_batches", lambda *a, **k: got)
+    args = SimpleNamespace(target="qi:Tuna-9", qi_batches="7")
+    target = SimpleNamespace(backend=SimpleNamespace(id=6, name="Tuna-9"), is_hardware=True)
+    with pytest.raises(TargetError, match="not mixing two plans in one run"):
+        R._resume_qi(args, full, target, 8192, None)
+
+
 def test_only_transient_errors_are_retried(monkeypatch):
     from qlab import backends as B
 
