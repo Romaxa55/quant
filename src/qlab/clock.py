@@ -10,7 +10,8 @@ shots switches on and off as |cos beta(n)|, while the halves keep it at every n.
 Each n has three kinds of circuits, run side by side (one group of batches, groups in a fixed random order):
   clock     E's prefix, H(Q), CX(Q,F), CX(F,R), CX(Q,E); Q,F,R read at 7 phases and in Z, E in Z: step 3e's reading
   ramsey    the same up to CX(Q,E), which is left out: E read in X and in Y, beta(n) at the moment CX(Q,E) would act
-  alone     E's prefix only, then E read in X and in Y: E's own turn with every other qubit in |0>, its idle frequency
+  alone     E's prefix only (R gets the same prefix: a check that the waits run), then E and R read in X and Y: E's
+            own turn with Q, F and E's neighbours in |0>, its idle frequency
 and once: the clock with E put in |+> just before CX(Q,E) (late: E has no time to turn) and the readout of all roles.
 
 With E's Bloch vector at angle beta and length L, CX(Q,E) multiplies the coherence over all shots by L cos beta and
@@ -51,6 +52,8 @@ LEN_ALONE = 0.5  # alone's vector at least this long at every delay
 LEN_RAMSEY = 0.3  # ramsey's vector at least this long at every delay
 E_SHARE = (0.2, 0.8)  # share of E = 1 in every clock circuit (E on the equator, then CX): q0's readout works
 READOUT_MAX = 0.1  # each role's P(1|0) and P(0|1)
+LEN_MAX = 1.1  # a Bloch vector longer than this: its X or Y readout is broken (e.g. a stuck qubit in one batch)
+BATCHES = 55  # 218 circuits in batches of 4: a resumed run may split a delay group in time
 Z_THREE = 3.0
 R_TURN_MIN = 30.0  # deg over LONGEST cycles: R (q6, idle ~ -147 kHz, ~ -68 deg) shows the single-qubit waits run
 CONTROL = "R"  # given E's prefix in the alone circuits and read in the same axis: not coupled to E (q0)
@@ -61,7 +64,7 @@ def rules() -> dict:
             "turn_min": TURN_MIN, "rate_tol": RATE_TOL, "unwrap_max": UNWRAP_MAX, "line_rms": LINE_RMS,
             "len_alone": LEN_ALONE, "len_ramsey": LEN_RAMSEY, "e_share": list(E_SHARE), "readout_max": READOUT_MAX,
             "hide": LD.HIDE, "keep": LD.KEEP, "z95": P.Z95, "shown_errors": P.RAYLEIGH_5SIGMA, "phases": P.PHASES,
-            "z_three": Z_THREE, "r_turn_min": R_TURN_MIN, "control": CONTROL}
+            "z_three": Z_THREE, "r_turn_min": R_TURN_MIN, "control": CONTROL, "len_max": LEN_MAX}
 
 
 def _tag(n: int | None) -> str:
@@ -172,8 +175,6 @@ def _share(counts: dict[str, int], bit: int = LD.E_BIT) -> float:
     n = sum(counts.values())
     return sum(v for k, v in counts.items() if LD.bits(k)[bit]) / n
 
-
-_e_share = _share
 
 
 @dataclass
@@ -287,12 +288,15 @@ def analyze_counts(names: Sequence[str], counts: Sequence[dict[str, int]]) -> tu
     p10, p01 = flips[e_bit]
     if max(p10, p01) > READOUT_MAX:  # no correction from a broken readout; the flag below blocks the verdict
         p10 = p01 = 0.0
+    r10, r01 = flips[r_bit]
+    if max(r10, r01) > READOUT_MAX:  # the same for R: its readout flag below blocks the verdict
+        r10 = r01 = 0.0
     ns = list(DELAYS)
     res = {n: _clock_result(by, n) for n in ns}
     late = _clock_result(by, None)
     ram = {n: vector(by[f"clock-ramsey-n{n}-x"], by[f"clock-ramsey-n{n}-y"], p10, p01) for n in ns}
     alone = {n: vector(by[f"clock-alone-n{n}-x"], by[f"clock-alone-n{n}-y"], p10, p01) for n in ns}
-    ctl = {n: vector(by[f"clock-alone-n{n}-x"], by[f"clock-alone-n{n}-y"], *flips[r_bit], bit=r_bit) for n in ns}
+    ctl = {n: vector(by[f"clock-alone-n{n}-x"], by[f"clock-alone-n{n}-y"], r10, r01, bit=r_bit) for n in ns}
     verdicts = {n: LD.e_verdict(res[n]) for n in ns}
     flags: list[str] = []
     lines = ["E's clock: E gets its H n cycles (20 ns) before step 3e's GHZ part; |c| of Q,F,R over all shots and in "
@@ -306,7 +310,7 @@ def analyze_counts(names: Sequence[str], counts: Sequence[dict[str, int]]) -> tu
     if bad:
         flags.append(f"E's readout: share of E = 1 outside {list(E_SHARE)} in {len(bad)} clock circuits, e.g. "
                      f"{bad[0][0]} {bad[0][1]:.3f}: q0's readout may have broken (docs/tuna9-notes.md)")
-    read = (*STEP3E.roles, "E")  # the roles the analysis reads; A, M, P only wait in |0>
+    read = (*STEP3E.roles, "E")  # the roles the analysis reads (R also as the waits' check); A, M, P only wait in |0>
     worst = max((max(flips[LD.ROLES.index(r)]), r) for r in read)
     if worst[0] > READOUT_MAX:
         flags.append(f"readout: {worst[1]}'s P(1|0) or P(0|1) is {worst[0]:.3f} > {READOUT_MAX} (pooled over three "
@@ -321,11 +325,22 @@ def analyze_counts(names: Sequence[str], counts: Sequence[dict[str, int]]) -> tu
                  f"prefix in the alone circuits, turns {control['rate']:+.3f} +- {control['rate_se']:.3f} deg per "
                  f"cycle = {control['f_khz']:+.0f} +- {control['f_se_khz']:.0f} kHz, {moved_r:.0f} deg over {LONGEST} "
                  f"cycles, RMS {control['rms']:.1f} deg, shortest vector {control['shortest']:.3f}")
-    if (moved_r < R_TURN_MIN or abs(control["rate"]) <= Z_THREE * control["rate_se"]
-            or control["shortest"] < LEN_ALONE or control["max_step"] > UNWRAP_MAX):
-        flags.append(f"waits: {CONTROL} turns by {moved_r:.0f} deg over {LONGEST} cycles (at least {R_TURN_MIN:.0f} "
-                     f"and beyond 3 errors needed, vector >= {LEN_ALONE}, steps <= {UNWRAP_MAX:.0f} deg): the "
-                     "single-qubit waits seem not to run as written, and a still E could not be told from them")
+    why_r = []  # written as "not ok" so that a NaN fails too
+    if not moved_r >= R_TURN_MIN:
+        why_r.append(f"turns {moved_r:.0f} deg over {LONGEST} cycles (< {R_TURN_MIN:.0f})")
+    if not abs(control["rate"]) > Z_THREE * control["rate_se"]:
+        why_r.append("its rate is within 3 errors of zero")
+    if not control["shortest"] >= LEN_ALONE:
+        why_r.append(f"vector {control['shortest']:.3f} (< {LEN_ALONE})")
+    if not control["max_step"] <= UNWRAP_MAX:
+        why_r.append(f"a step of {control['max_step']:.0f} deg between neighbouring delays (> {UNWRAP_MAX:.0f})")
+    if why_r:
+        flags.append(f"waits: {CONTROL} " + "; ".join(why_r) + ": the single-qubit waits are not shown to run, and "
+                     "a still E could not be told from skipped ones")
+    longest = max((v.length, f"{key} n={n}") for key, vecs in (("ramsey", ram), ("alone", alone), (CONTROL, ctl))
+                  for n, v in vecs.items())
+    if longest[0] > LEN_MAX:
+        flags.append(f"vector length: {longest[1]} is {longest[0]:.2f} long (> {LEN_MAX}): an X or Y readout is broken")
     metrics["control"] = control
 
     for n in ns:

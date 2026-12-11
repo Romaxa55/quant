@@ -243,6 +243,22 @@ def test_readout_flags():
     assert any(f.startswith("E's readout in pair 'b'") for f in m["flags"])
 
 
+def test_a_broken_r_readout_is_a_flag_not_a_crash():
+    names, counts = _run(rate=3.36, ghz_turn=88.0, shots=1500)
+    stuck = [_set_bit(c, LD.ROLES.index("R"), 1, 1.0, i) for i, c in enumerate(counts)]
+    lines, m = C.analyze_counts(names, stuck)
+    assert not m["verdicts"]["counted"] and lines[-1].startswith("NO VERDICT")
+    assert any(f.startswith("readout: R's") or f.startswith("waits:") for f in m["flags"])
+
+
+def test_a_stuck_readout_in_one_batch_makes_a_vector_too_long():
+    names, counts = _run(rate=3.36, ghz_turn=88.0, shots=1500)
+    stuck = [_set_bit(c, LD.E_BIT, 0, 1.0, i) if name in ("clock-ramsey-n20-x", "clock-ramsey-n20-y") else c
+             for i, (name, c) in enumerate(zip(names, counts, strict=True))]  # E reads 0 in both: <X> = <Y> = 1
+    _, m = C.analyze_counts(names, stuck)
+    assert any(f.startswith("vector length: ramsey n=20") for f in m["flags"])
+
+
 def test_a_provider_with_smaller_batches_is_refused():
     from qlab.backends import BackendTarget, TargetError
 
@@ -300,3 +316,4 @@ def test_cli_runs_and_re_analyses_a_saved_run(tmp_path, capsys):
     assert main(["clock", "--from-run", str(run)]) == 2
     assert "other rules" in capsys.readouterr().err
     assert exp.max_batch == C.BATCH and exp.meta["circuits"] == names
+    assert -(-len(exp.circuits) // C.BATCH) == C.BATCHES

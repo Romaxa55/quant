@@ -280,6 +280,10 @@ def clock(layout: tuple[int, ...] = P.DEFAULT_LAYOUT) -> Experiment:
 
     def analyze(ex: Execution) -> Report:
         lines, metrics = CL.analyze_counts(names, [r.counts for r in ex.results])
+        if ex.is_hardware and len(ex.job_ids) != CL.BATCHES:
+            lines.append(f"warning: {len(ex.job_ids)} batches instead of {CL.BATCHES}: a delay group may be split in "
+                         "time (a resumed run); the rules do not check this")
+            metrics["batch_warning"] = len(ex.job_ids)
         return Report("E's clock: does the time E waits before CX(Q,E) switch the GHZ coherence on and off?",
                       lines, metrics)
 
