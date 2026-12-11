@@ -335,6 +335,29 @@ def whisper_pair() -> Experiment:
                                              "circuit name), bits 1, 2 = receivers q1, q6"})
 
 
+def whisper_pause() -> Experiment:
+    """Step 5 of whisper: does a measurement of q3 turn the receivers, or only the time it takes (wait of 800 ns)?"""
+    circuits = W.pause_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_pause([r.counts for r in ex.results])
+        if ex.is_hardware and len(ex.job_ids) != len(W.pause_batches()):
+            lines.append(f"warning: {len(ex.job_ids)} batches instead of {len(W.pause_batches())}: a compared pair may "
+                         "be split between batches; the verdicts are unclear until the grouping is checked")
+            metrics["batch_warning"] = len(ex.job_ids)
+        return Report("Whisper, step 5: measurement or pause", lines, metrics)
+
+    return Experiment("whisper-pause", circuits, analyze, shots=8192, memory=True, save_shots=True, max_batch=4,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "sender": W.PAUSE_SENDER},
+                            "circuits": [qc.name for qc in circuits],
+                            "pause": {"cycles": W.PAUSE_CYCLES, "gap": W.PAUSE_GAP, "pairs": [list(p) for p in W.PAUSE_PAIRS],
+                                      "repeats": W.PAUSE_REPEATS},
+                            "counts_format": "classical bits 0-2 = q3's measurements in a row (k2, k3; meas: bit 0), "
+                                             "bits 3, 4 = receivers q1, q6"})
+
+
 def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
     """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
     import time as _time

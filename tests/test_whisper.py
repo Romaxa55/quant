@@ -461,3 +461,124 @@ def test_pair_cli_guards_and_from_run(tmp_path, capsys):
     run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
                                "counts": counts, "meta": angles}))
     assert main(["whisper", "--from-run", str(run)]) == 2
+
+
+def _pause_counts(turn: dict, length: dict | None = None, wobble: float = 0.5, n: int = 200000,
+                  jitter: dict | None = None):
+    """Exact counts for pause_plan(): receiver r after variant v points at turn[v][r] deg with length length[v][r];
+    each repeat is turned by a small alternating wobble (deg) so the spread between repeats is not zero; jitter (deg)
+    turns only the named variants, alternating with the repeat, so it does not cancel inside a batch."""
+    length, jitter = length or {}, jitter or {}
+    out = []
+    for qc in W.pause_plan():
+        _, _, b, v, basis = qc.name.rsplit("-", 4)
+        sign = 1 if (int(b) // len(W.PAUSE_PAIRS)) % 2 == 0 else -1
+        p = {}
+        for r in W.RECEIVERS:
+            a = math.radians(turn[v][r] + sign * wobble + (1 - 2 * (int(b) // len(W.PAUSE_PAIRS) // 2 % 2)) * jitter.get(v, 0.0))
+            L = length.get(v, {}).get(r, 0.95)
+            e = L * (math.cos(a) if basis == "x" else math.sin(a))
+            p[r] = (1 + e) / 2
+        counts = {}
+        for b1 in (0, 1):
+            for b6 in (0, 1):
+                prob = (p[1] if b1 == 0 else 1 - p[1]) * (p[6] if b6 == 0 else 1 - p[6])
+                counts[f"{b6}{b1}000"] = round(prob * n)
+        out.append(counts)
+    return out
+
+
+def _turns(meas, wait, w80=None, long=None, k2=None, k3=None):
+    """Turns (deg) of each variant from 'none', per receiver; a number means the same for both receivers."""
+    def per(d):
+        return d if isinstance(d, dict) else {r: d for r in W.RECEIVERS}
+
+    meas, wait = per(meas), per(wait)
+    shift = {"meas": meas, "wait": wait,
+             "w80": per(w80) if w80 is not None else {r: 2 * wait[r] for r in W.RECEIVERS},
+             "long": per(long) if long is not None else {r: 3 * wait[r] for r in W.RECEIVERS},
+             "k2": per(k2) if k2 is not None else {r: 2 * meas[r] for r in W.RECEIVERS},
+             "k3": per(k3) if k3 is not None else {r: 3 * meas[r] for r in W.RECEIVERS}}
+    t = {"none": {1: -5.0, 6: -1.0}}
+    for v, d in shift.items():
+        t[v] = {r: t["none"][r] + d[r] for r in W.RECEIVERS}
+    return t
+
+
+SHORT_LONG = {"long": {1: 0.5, 6: 0.4}}  # the 20 us pause shrinks the vectors: it takes time
+
+
+def test_pause_plan_compares_inside_batches_and_waits_on_every_qubit():
+    plan = W.pause_plan()
+    assert len(plan) == 4 * len(W.pause_batches()) == 96
+    for b, pair in enumerate(W.pause_batches()):
+        batch = plan[4 * b:4 * b + 4]
+        assert {qc.name.split("-")[2] for qc in batch} == {f"{b:02d}"}
+        assert {qc.name.split("-")[3] for qc in batch} == set(pair)
+    wait = next(qc for qc in plan if qc.name.endswith("-wait-x"))
+    delays = [ci for ci in wait.data if ci.operation.name == "delay"]
+    assert {wait.find_bit(q).index for ci in delays for q in ci.qubits} == set(range(W.WIDTH))
+    assert {ci.operation.duration for ci in delays} == {40} and {ci.operation.unit for ci in delays} == {"dt"}
+    assert not any(ci.operation.name == "measure" and wait.find_bit(ci.qubits[0]).index == W.NEAR for ci in wait.data)
+    k3 = next(qc for qc in plan if qc.name.endswith("-k3-y"))
+    ops = [(ci.operation.name, wait.find_bit(ci.qubits[0]).index) for ci in k3.data
+           if ci.operation.name in ("measure", "delay") and k3.find_bit(ci.qubits[0]).index == W.NEAR]
+    assert ops == [("measure", 3), ("delay", 3), ("measure", 3), ("delay", 3), ("measure", 3)]
+
+
+@pytest.mark.parametrize(("meas", "wait", "verdict"), [
+    (133.0, 2.0, "MEASUREMENT"),
+    (133.0, 130.0, "TIME"),
+    (133.0, 60.0, "MIXED"),
+    (5.0, 1.0, "CANNOT"),
+])
+def test_pause_verdicts(meas, wait, verdict):
+    _, m = W.analyze_pause(_pause_counts(_turns({1: meas, 6: -40.0}, {1: wait, 6: 1.0}), SHORT_LONG))
+    assert m["long_pause_works"]
+    assert m["receivers"]["q1"]["verdict"] == verdict
+    assert m["receivers"]["q1"]["measurement"] == pytest.approx(meas, abs=0.5)
+    assert m["receivers"]["q6"]["verdict"] == "MEASUREMENT"
+
+
+def test_pause_without_a_sign_that_wait_takes_time_judges_nothing():
+    lines, m = W.analyze_pause(_pause_counts(_turns({1: 133.0, 6: -40.0}, 0.0, long=0.0)))
+    assert not m["long_pause_works"]
+    assert {v["verdict"] for v in m["receivers"].values()} == {"CANNOT"}
+    assert any("verdicts below are void" in line for line in lines)
+
+
+def test_pause_slow_idle_turn_is_no_measurement_verdict():
+    _, m = W.analyze_pause(_pause_counts(_turns({1: 133.0, 6: -40.0}, 8.0, w80=30.0), SHORT_LONG))
+    assert m["receivers"]["q1"]["verdict"] == "MIXED"
+
+
+def test_pause_large_spread_is_unclear():
+    _, m = W.analyze_pause(_pause_counts(_turns({1: 133.0, 6: -40.0}, 2.0), SHORT_LONG, jitter={"wait": 8.0}))
+    assert m["receivers"]["q1"]["verdict"] == "UNCLEAR"
+
+
+def test_pause_k_measurements_add_up_in_the_report():
+    lines, _ = W.analyze_pause(_pause_counts(_turns({1: 133.0, 6: -40.0}, 0.0), SHORT_LONG))
+    k2 = next(line for line in lines if "2 measurements in a row" in line)
+    assert "-94.0 deg, if the turns add up -94.0" in k2
+
+
+def test_pause_cli_and_from_run(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    exp = X.whisper_pause()
+    counts = _pause_counts(_turns({1: 133.0, 6: -40.0}, 2.0), SHORT_LONG)
+    run = tmp_path / "pause.json"
+    data = {"experiment": "whisper-pause", "backend": "Tuna-9", "job_ids": [str(i) for i in range(24)],
+            "is_hardware": True, "counts": counts, "meta": json.loads(json.dumps(exp.meta))}
+    run.write_text(json.dumps(data))
+    assert main(["whisper", "--pause", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_pause(counts)[0]
+    data["meta"]["pause"]["cycles"]["wait"] = 41
+    run.write_text(json.dumps(data))
+    assert main(["whisper", "--pause", "--from-run", str(run)]) == 2
+    assert "other circuits, order or waits" in capsys.readouterr().err
+    assert main(["whisper", "--pause", "--pair"]) == 2
+    assert "give one of them" in capsys.readouterr().err

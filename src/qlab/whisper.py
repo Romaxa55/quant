@@ -666,3 +666,147 @@ def analyze_beacon(counts: Sequence[dict[str, int]], t: int, kind: str) -> tuple
         metrics["receivers"][f"q{r}"] = {"diff": d, "se": se, "se_shot": se_shot, "sigma": z, "trend": trend,
                                          "decoded_time": heard, "decoded_bits": got, "agree": agree}
     return lines, metrics
+
+
+# Step 5: measurement or pause. Does the turn a measurement of q3 gives the receivers come from the measurement itself
+# or only from the time it takes? A Tuna-9 measurement takes 800 ns and a wait cycle 20 ns (Quantum Inspire, «Tuna
+# backends: operational specifics»), so wait(40) idles the receivers exactly as long.
+PAUSE_SENDER = NEAR
+PAUSE_CYCLES = {"wait": 40, "w80": 80, "long": 1000}  # 0.8, 1.6 and 20 us
+PAUSE_GAP = 30  # 600 ns between two measurements of q3: back-to-back ones overlap and fail (QI issue #559)
+PAUSE_MEAS = {"meas": 1, "k2": 2, "k3": 3}  # measurements of q3 in a row
+PAUSE_VARIANTS = ("none", *PAUSE_MEAS, *PAUSE_CYCLES)
+PAUSE_PAIRS = (("none", "wait"), ("wait", "meas"), ("none", "w80"), ("none", "long"), ("meas", "k2"), ("meas", "k3"))
+PAUSE_REPEATS = 4
+PAUSE_CLBITS = 3 + len(RECEIVERS)  # bits 0-2: q3's measurements in a row; then the receivers
+PAUSE_TOL = 10.0  # deg: "the same turn" / "no turn"
+PAUSE_MEAS_MIN = 30.0  # deg: a measurement turn smaller than this leaves nothing to explain
+PAUSE_W80_MAX = 20.0  # deg: the idle turn over 1.6 us; at most ~10 deg per 800 ns cannot make the measurement's turn
+PAUSE_SE_MAX = 3.0  # deg: above this the 10 deg tolerance means nothing
+PAUSE_LONG_RATIO = 0.9  # the long pause works if a receiver's vector shrinks below this share
+PAUSE_SIGMA = 5.0
+
+
+def pause_circuit(variant: str, angle: float, name: str) -> QuantumCircuit:
+    """Receivers in |+>; between two barriers nothing, k measurements of q3 or a wait on every qubit; then the
+    receivers read in cos(a) X + sin(a) Y (classical bits 3, 4)."""
+    if variant not in PAUSE_VARIANTS:
+        raise ValueError(f"unknown variant {variant!r}")
+    qc = QuantumCircuit(WIDTH, PAUSE_CLBITS, name=name)
+    for r in RECEIVERS:
+        qc.h(r)
+    qc.barrier()
+    for k in range(PAUSE_MEAS.get(variant, 0)):
+        if k:
+            qc.barrier()
+            qc.delay(PAUSE_GAP, PAUSE_SENDER, unit="dt")
+        qc.measure(PAUSE_SENDER, k)
+    if variant in PAUSE_CYCLES:
+        qc.delay(PAUSE_CYCLES[variant], list(range(WIDTH)), unit="dt")
+    qc.barrier()
+    for i, r in enumerate(RECEIVERS):
+        qc.rz(-math.radians(angle), r)
+        qc.h(r)
+        qc.measure(r, 3 + i)
+    return qc
+
+
+def pause_batches() -> list[tuple[str, str]]:
+    """(reference, variant) of every batch in run order: each pair once per repeat, the repeats in turn."""
+    return [pair for _ in range(PAUSE_REPEATS) for pair in PAUSE_PAIRS]
+
+
+def pause_plan() -> list[QuantumCircuit]:
+    """Batches of 4: the two variants of a pair in X and Y; the order of the two flips every repeat."""
+    out = []
+    for b, (ref, var) in enumerate(pause_batches()):
+        first, second = (ref, var) if (b // len(PAUSE_PAIRS)) % 2 == 0 else (var, ref)
+        for v in (first, second):
+            for basis, a in CAL_BASES.items():
+                out.append(pause_circuit(v, a, f"whisper-pause-{b:02d}-{v}-{basis}"))
+    return out
+
+
+def _pause_vector(counts: dict[str, int], r: int) -> Vector:
+    j = 3 + RECEIVERS.index(r)
+    (x, xs), (y, ys) = (_exp(counts[basis], j, PAUSE_CLBITS) for basis in CAL_BASES)
+    return Vector(x, y, xs, ys)
+
+
+def _pause_mean(turns: Sequence[float], shot_se: Sequence[float]) -> tuple[float, float]:
+    """Circular mean of the turns and its error: spread between repeats, not below shot noise."""
+    c = math.degrees(cmath.phase(sum(cmath.exp(1j * math.radians(t)) for t in turns)))
+    rel = [_wrap(t - c) for t in turns]
+    n = len(rel)
+    spread = math.sqrt(sum(x * x for x in rel) / (n - 1) / n) if n > 1 else math.nan
+    shot = math.sqrt(sum(s * s for s in shot_se)) / n
+    return c, max(spread, shot)
+
+
+def analyze_pause(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
+    """counts in the order of pause_plan()."""
+    plan = pause_plan()
+    if len(counts) != len(plan):
+        raise ValueError(f"expected {len(plan)} circuits, got {len(counts)}")
+    by_name = {qc.name: c for qc, c in zip(plan, counts, strict=True)}
+    turns: dict[tuple[str, str], dict[int, list[float]]] = {p: {r: [] for r in RECEIVERS} for p in PAUSE_PAIRS}
+    shot: dict[tuple[str, str], dict[int, list[float]]] = {p: {r: [] for r in RECEIVERS} for p in PAUSE_PAIRS}
+    ratio: dict[tuple[str, str], dict[int, list[float]]] = {p: {r: [] for r in RECEIVERS} for p in PAUSE_PAIRS}
+    for b, pair in enumerate(pause_batches()):
+        vec = {v: {basis: by_name[f"whisper-pause-{b:02d}-{v}-{basis}"] for basis in CAL_BASES} for v in pair}
+        for r in RECEIVERS:
+            ref, var = (_pause_vector(vec[v], r) for v in pair)
+            turns[pair][r].append(_wrap(var.angle - ref.angle))
+            shot[pair][r].append(math.hypot(var.angle_se, ref.angle_se))
+            ratio[pair][r].append(var.length / ref.length if ref.length else math.nan)
+    est = {p: {r: _pause_mean(turns[p][r], shot[p][r]) for r in RECEIVERS} for p in PAUSE_PAIRS}
+    rat = {p: {r: sum(ratio[p][r]) / len(ratio[p][r]) for r in RECEIVERS} for p in PAUSE_PAIRS}
+    lines = [f"Measurement or pause: the receivers' turn from nothing to a {PAUSE_CYCLES['wait'] * 20} ns wait, and from "
+             f"that wait to a measurement of q{PAUSE_SENDER} of the same length; {PAUSE_REPEATS} repeats, every "
+             "compared pair inside one batch (turn, error over repeats, mean length ratio)"]
+    metrics: dict = {"turns": {}, "receivers": {}}
+    for p in PAUSE_PAIRS:
+        for r in RECEIVERS:
+            t, se = est[p][r]
+            lines.append(f"  q{r} {p[0]:>4} -> {p[1]:<4}: {t:+7.1f} +- {se:.1f} deg, length x {rat[p][r]:.3f}")
+            metrics["turns"][f"{p[0]}->{p[1]}/q{r}"] = {"turn": t, "se": se, "ratio": rat[p][r],
+                                                        "repeats": turns[p][r]}
+    works = [r for r in RECEIVERS if rat[("none", "long")][r] < PAUSE_LONG_RATIO
+             or (abs(est[("none", "long")][r][0]) > PAUSE_TOL
+                 and abs(est[("none", "long")][r][0]) > PAUSE_SIGMA * est[("none", "long")][r][1])]
+    lines.append(f"Control, the long pause ({PAUSE_CYCLES['long'] * 20 / 1000:g} us) takes time: "
+                 + (f"yes (q{', q'.join(map(str, works))}: shorter vector or a turn)" if works else
+                    "NO sign of it at either receiver: the server may drop `wait`; the verdicts below are void"))
+    metrics["long_pause_works"] = bool(works)
+    lines.append(f"Rule, per receiver: TIME if the pause turns it as the measurement does (within {PAUSE_TOL:g} deg); "
+                 f"MEASUREMENT if the pause turns it by at most {PAUSE_TOL:g} deg (and the 1.6 us pause by at most "
+                 f"{PAUSE_W80_MAX:g}) while the measurement turns it by {PAUSE_MEAS_MIN:g} deg or more; MIXED otherwise")
+    for r in RECEIVERS:
+        w, w_se = est[("none", "wait")][r]
+        dm, dm_se = est[("wait", "meas")][r]
+        w80 = est[("none", "w80")][r][0]
+        m, m_se = _wrap(w + dm), math.hypot(w_se, dm_se)
+        if not works:
+            verdict = "CANNOT: the long pause shows no sign of taking time"
+        elif w_se > PAUSE_SE_MAX or dm_se > PAUSE_SE_MAX:
+            verdict = f"UNCLEAR: errors above {PAUSE_SE_MAX:g} deg"
+        elif abs(m) < PAUSE_MEAS_MIN:
+            verdict = "CANNOT: the measurement barely turns this receiver"
+        elif abs(dm) <= PAUSE_TOL:
+            verdict = "TIME: a pause of the same length turns the receiver as the measurement does"
+        elif abs(w) <= PAUSE_TOL and abs(w80) <= PAUSE_W80_MAX:
+            verdict = "MEASUREMENT: the pause does not turn the receiver; the turn comes from the measurement itself"
+        else:
+            verdict = f"MIXED: the pause gives {w:+.1f} of the measurement's {m:+.1f} deg"
+        lines.append(f"  q{r}: measurement {m:+.1f} +- {m_se:.1f} deg, pause {w:+.1f} +- {w_se:.1f}, 1.6 us pause {w80:+.1f}"
+                     f"; measurement minus pause {dm:+.1f} +- {dm_se:.1f}: {verdict}")
+        gap = w * PAUSE_GAP / PAUSE_CYCLES["wait"]
+        for v, k in (("k2", 2), ("k3", 3)):
+            seen = _wrap(m + est[("meas", v)][r][0])
+            add = _wrap(k * m + (k - 1) * gap)
+            lines.append(f"      {k} measurements in a row (descriptive): {seen:+.1f} deg, if the turns add up "
+                         f"{add:+.1f}; length x {rat[('meas', v)][r]:.3f} against the first measurement")
+        metrics["receivers"][f"q{r}"] = {"measurement": m, "measurement_se": m_se, "pause": w, "pause_se": w_se,
+                                         "pause_80": w80, "meas_minus_pause": dm, "meas_minus_pause_se": dm_se,
+                                         "verdict": verdict.split(":")[0]}
+    return lines, metrics
