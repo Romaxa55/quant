@@ -660,14 +660,15 @@ def test_pause_from_run_repeats_the_analysis(k, tmp_path, capsys):
 
 @pytest.mark.parametrize("change", [
     lambda d: d["meta"]["pause"]["cycles"].update(wait=41),
-    lambda d: d["meta"]["pause"]["rules"].update(tol_deg=12.0),
-    lambda d: d["meta"]["circuits"].__setitem__(0, "whisper-pause-00-wait-x"),
+    lambda d: d["meta"]["pause"].setdefault("rules", {}).update(tol_deg=12.0),  # the second run has no rules
+    lambda d: d["meta"]["circuits"].__setitem__(0, "whisper-pause-00-long-x"),
     lambda d: [c.update({"00000": c.get("00000", 0) + 1}) for c in d["counts"]],  # 8193 shots
 ])
-def test_pause_from_run_refuses_another_plan(change, tmp_path, capsys):
+@pytest.mark.parametrize("k", [False, True])
+def test_pause_from_run_refuses_another_plan(change, k, tmp_path, capsys):
     from qlab.cli import main
 
-    run, _ = _pause_run(tmp_path, change=change)
+    run, _ = _pause_run(tmp_path, k, change=change)
     assert main(["whisper", "--from-run", str(run)]) == 2
     assert "other circuits, order, waits, rules or shots" in capsys.readouterr().err
 
