@@ -3,11 +3,14 @@
 The archive (README, "Слушаем шум Tuna-9", exploratory) heard each Bell program on the triple 4-2-5 play its own note:
 a pure sinusoid of 2.5-2.8 % in the outcome probability, in the same bin of 131072 shots on Dec 6, 9 and 10 (the same
 cQASM each day). The reading that fits: f = frac(F x T_c), the shot period T_c of program c sampling a clock F of the
-control electronics. Three rules, in this order:
-  parallelogram  the shift mediated - direct is the same D in the three bases (YY/XY, XX, ZZ): a deterministic test
-                 of f = frac(F x T_c), whatever F is today (D itself is compared with the archive descriptively)
-  padding        bellp-direct-ZZ with 2, 4, 6 X pulses on the idle q5 (a longer shot, the same state): the note moves
-                 by the same step per pair of pulses, or does not move, or moves but not in steps
+control electronics. Three rules, in this order (rules 1 and 2 are about q4's notes; in the mediated programs q2,
+measured mid-circuit, has notes of its own):
+  parallelogram  the shift mediated - direct is the same D in the three bases (YY/XY, XX, ZZ): the notes add up, a
+                 note = a part set by the basis + a part set by the variant, as frac(F x T_c) predicts whatever F is
+                 today; it does not tell shot time from a phase gained per gate (rule 2 does); if the notes repeated,
+                 it follows from the archive and is no new test
+  padding        bellp-direct-ZZ with 2, 4, 6 X pulses on the idle q5 (a longer program, the same state): the note
+                 moves by the same step per pair of pulses, or does not move, or moves but not in steps
   notes          the archive's absolute notes: repeated, partly, or not (they can move with a recalibration of F)
 A line is the strongest bin of a stream above DRIFT_BAND whose global p (null: mean of REPLAY_COPIES Exp(1), times the
 bins and the streams) is below LINE_P. A real sequence cannot tell f from 1 - f, so every comparison allows folding.
@@ -42,7 +45,7 @@ LAYER_SHIFT = -18189  # bins: the archive's shift of a note per single-qubit lay
 PARALLEL_PAIRS = (("fdnc-bellp-direct-YY", "fdnc-bellp-mediated-XY"), ("fdnc-bellp-direct-XX", "fdnc-bellp-mediated-XX"),
                   ("fdnc-bellp-direct-ZZ", "fdnc-bellp-mediated-ZZ"))
 PARALLEL_BITS = (0, 1)  # the direct program's bit 0 (q4) against the mediated program's bit 1
-PARALLEL_TOL = 3  # bins: the three D agree within this
+PARALLEL_TOL = 3  # bins: the three D lie within +-this of their middle (a circular spread of at most 2 x this)
 ARCHIVE_D = 10898  # D in the archive (Dec 6, 9, 10), the same in all three bases
 
 
@@ -117,37 +120,54 @@ def replay_plan() -> list[QuantumCircuit]:
 
 
 def predicted_pads(base: int, n: int) -> dict[str, list[int]]:
-    """Descriptive: the padded notes if one X shifts like a single-qubit layer, or like half of one."""
+    """Descriptive: the padded notes if one X shifts like a single-qubit layer, or like half of one (the archive's
+    sign convention: meaningful only while the base is the archive's note)."""
     return {"X = one layer": [fold(base + p * LAYER_SHIFT, n) for p in PADS],
             "X = half a layer": [fold(base + p // 2 * LAYER_SHIFT, n) for p in PADS]}
 
 
+def spread(xs: Sequence[int], n: int) -> tuple[int, int]:
+    """The shortest arc (mod n) holding all xs: its length and its middle."""
+    v = sorted(x % n for x in xs)
+    if v[0] == v[-1]:
+        return 0, v[0]
+    gaps = [(v[(i + 1) % len(v)] - v[i]) % n for i in range(len(v))]  # the gap after v[i], the last one wraps
+    i = max(range(len(v)), key=lambda k: gaps[k])
+    length = n - gaps[i]
+    return length, (v[(i + 1) % len(v)] + length // 2) % n
+
+
 def parallelogram(lines: dict[str, int], n: int) -> tuple[int, int]:
-    """Best common D (folded) of the pairs and the largest mismatch: each line is +-bin, D and -D are the same."""
+    """Common D (folded) of the pairs and the circular spread of the three D: each line is +-bin, D and -D agree."""
     cands = []
     for direct, mediated in PARALLEL_PAIRS:
         a_d, a_m = lines[direct], lines[mediated]
-        cands.append([wrap(sm * a_m - sd * a_d, n) for sd in (1, -1) for sm in (1, -1)])
+        cands.append([sm * a_m - sd * a_d for sd in (1, -1) for sm in (1, -1)])
     best = (n, 0)
     for x in cands[0]:
-        mis = max(min(abs(wrap(x - y, n)) for y in ys) for ys in cands[1:])
-        if mis < best[0]:
-            best = (mis, fold(x, n))
+        for y in cands[1]:
+            for z in cands[2]:
+                length, mid = spread((x, y, z), n)
+                if length < best[0]:
+                    best = (length, fold(mid, n))
     return best[1], best[0]
 
 
 def pad_shifts(base: int, found: dict[int, int], n: int) -> tuple[str, int]:
-    """'did not move', 'linear' or 'not linear', with the mismatch (bins) of the best folding choice."""
+    """'did not move', 'unresolved' (a step of a few bins), 'linear' or 'not linear', and the mismatch in bins."""
     if all(abs(found[p] - base) <= NOTE_BINS for p in PADS):
         return "did not move", max(abs(found[p] - base) for p in PADS)
     first, rest = PADS[0], PADS[1:]
-    best: tuple[bool, int] | None = None
+    best: tuple[bool, int, int] | None = None
     for s1 in (1, -1):
         d1 = wrap(s1 * found[first] - base, n)  # the step per `first` pulses (the base's sign fixed: D and -D agree)
         ms = [min(abs(wrap(sp * found[p] - base - p // first * d1, n)) for sp in (1, -1)) for p in rest]
-        cand = (not all(m <= NOTE_BINS * (1 + p // first) for m, p in zip(ms, rest, strict=True)), max(ms))
-        best = cand if best is None or cand < best else best
-    return ("not linear" if best[0] else "linear"), best[1]
+        cand = (not all(m <= NOTE_BINS * (1 + p // first) for m, p in zip(ms, rest, strict=True)), max(ms), d1)
+        best = cand if best is None or cand[:2] < best[:2] else best
+    if best[0]:
+        return "not linear", best[1]
+    # a constant offset c passes as steps when 2|c| fits the tolerance: a step must be larger than that
+    return ("linear" if abs(best[2]) > 2 * NOTE_BINS else "unresolved"), best[1]
 
 
 def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
@@ -177,33 +197,38 @@ def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
     lines = [f"Replay: {len(NOTES)} programs of the archive (the same cQASM) and bellp-direct-ZZ padded with "
              f"{', '.join(map(str, PADS))} X pulses on q5, {REPLAY_COPIES} copies x {n} shots; a line: global p < "
              f"{LINE_P:g} (x {bins} bins x {n_streams} streams), above {DRIFT_BAND:g} cycles/shot"]
-    metrics: dict = {"notes": {}, "pads": {}, "parallelogram": {}}
+    metrics: dict = {"notes": {}, "pads": {"lines": {}}, "parallelogram": {"lines": {}}}
 
-    # parallelogram
+    # parallelogram (q4's notes: direct bit 0, mediated bit 1)
     par: dict[str, int] = {}
     for pair in PARALLEL_PAIRS:
         for name, bit in zip(pair, PARALLEL_BITS, strict=True):
             b, pw, g = strongest(name, bit)
             if g < LINE_P:
                 par[name] = b
+            metrics["parallelogram"]["lines"][f"{name}/{bit}"] = {"bin": b, "power": pw, "p": g, "line": g < LINE_P}
             lines.append(f"  {name} bit {bit}: strongest line {b} ({b / n:.6f}, {pw:.0f}x white, global p {g:.1g})"
                          + ("" if g < LINE_P else ": no line"))
+    implied = all(abs(par.get(name, -n) - NOTES[name][bit]) <= NOTE_BINS
+                  for pair in PARALLEL_PAIRS for name, bit in zip(pair, PARALLEL_BITS, strict=True))
     if len(par) == 2 * len(PARALLEL_PAIRS):
         d, mis = parallelogram(par, n)
-        holds = mis <= PARALLEL_TOL
+        holds = mis <= 2 * PARALLEL_TOL
         same = abs(d - ARCHIVE_D) <= PARALLEL_TOL
-        par_verdict = ((f"HOLDS: mediated - direct = {d} bins in all three bases (mismatch {mis}): the notes are "
-                        "frac(F x shot period), a clock of the control electronics read through the shot timing; "
-                        + ("D as in the archive" if same else f"D moved from the archive's {ARCHIVE_D}: F or the "
-                           "timing changed since"))
-                       if holds else f"BROKEN: the three bases give different shifts (best D {d}, mismatch {mis} bins)")
-        metrics["parallelogram"] = {"D": d, "mismatch": mis, "holds": holds, "archive_D": ARCHIVE_D,
-                                    "same_as_archive": same}
+        if holds:
+            par_verdict = (f"HOLDS: mediated - direct = {d} bins in all three bases (spread {mis}): the notes add up, "
+                           "as frac(F x T) predicts; shot time or a phase per gate, rule 2 tells; "
+                           + ("D as in the archive" if same else f"D moved from the archive's {ARCHIVE_D}")
+                           + ("; implied by the repeated notes, no new test" if implied else ""))
+        else:
+            par_verdict = f"BROKEN: the three bases give different shifts (closest D {d}, spread {mis} bins)"
+        metrics["parallelogram"].update({"D": d, "spread": mis, "holds": holds, "archive_D": ARCHIVE_D,
+                                         "same_as_archive": same, "implied_by_notes": implied})
     else:
-        par_verdict = "CANNOT be tested: no line in " + ", ".join(
-            f"{name} bit {bit}" for pair in PARALLEL_PAIRS for name, bit in zip(pair, PARALLEL_BITS, strict=True)
-            if name not in par)
-        metrics["parallelogram"] = {"holds": None}
+        missing = [f"{name} bit {bit}" for pair in PARALLEL_PAIRS for name, bit in zip(pair, PARALLEL_BITS, strict=True)
+                   if name not in par]
+        par_verdict = "CANNOT be tested: no line in " + ", ".join(missing)
+        metrics["parallelogram"].update({"holds": None, "missing": missing})
 
     # padding
     base = par.get("fdnc-bellp-direct-ZZ")
@@ -214,18 +239,27 @@ def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
             found[pad] = b
         lines.append(f"  fdnc-bellp-direct-ZZ-pad{pad} bit 0: strongest line {b} ({b / n:.6f}, {pw:.0f}x white, "
                      f"global p {g:.1g})" + ("" if g < LINE_P else ": no line"))
-        metrics["pads"][pad] = {"bin": b, "power": pw, "p": g}
+        metrics["pads"]["lines"][str(pad)] = {"bin": b, "power": pw, "p": g, "line": g < LINE_P}
     if base is not None and len(found) == len(PADS):
         kind, mis = pad_shifts(base, found, n)
         pads_verdict = {"did not move": "DID NOT MOVE: the added pulses do not change the note",
+                        "unresolved": "UNRESOLVED: the note moves by a few bins only, too little to tell steps from "
+                                      "an offset",
                         "linear": "LINEAR: the note moves by the same step per pair of pulses",
                         "not linear": "NOT LINEAR: the note moves, but not by equal steps"}[kind] + f" (mismatch {mis})"
-        pred = predicted_pads(base, n)
         seen = [found[p] for p in PADS]
-        for label, bins_p in pred.items():
-            hit = all(abs(a - b) <= NOTE_BINS * (1 + p // PADS[0]) for a, b, p in zip(seen, bins_p, PADS, strict=True))
-            lines.append(f"  prediction from the base {base} if {label}: {bins_p}; seen {seen}"
-                         + (": MATCHES" if hit else ""))
+        archive_base = NOTES["fdnc-bellp-direct-ZZ"][0]
+        if abs(base - archive_base) <= NOTE_BINS:
+            pred = predicted_pads(base, n)
+            for label, bins_p in pred.items():
+                hit = all(abs(a - b) <= NOTE_BINS * (1 + p // PADS[0])
+                          for a, b, p in zip(seen, bins_p, PADS, strict=True))
+                lines.append(f"  prediction from the base {base} if {label}: {bins_p}; seen {seen}"
+                             + (": MATCHES" if hit else ""))
+        else:
+            pred = {}
+            lines.append(f"  predictions skipped: the base {base} is not the archive's {archive_base} (their sign "
+                         "and the layer shift belong to the archive)")
         metrics["pads"].update({"base": base, "kind": kind, "mismatch": mis, "predicted": pred})
     else:
         pads_verdict = "CANNOT be tested: " + ("no line in bellp-direct-ZZ bit 0" if base is None
@@ -255,6 +289,8 @@ def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
             whole.append(name)
     if len(whole) == len(NOTES):
         notes_verdict = "REPEATED: every program plays its archived note on every bit"
+    elif repeated == 0 and metrics["parallelogram"]["holds"] is None:
+        notes_verdict = "NOT repeated: none of the archive's notes is there, and q4 has no line to compare either"
     elif repeated == 0:
         notes_verdict = ("NOT repeated: none of the archive's notes is there (they move if F or the timing changed; "
                          "the parallelogram says whether the structure stayed)")

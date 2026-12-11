@@ -61,6 +61,9 @@ def _build(args) -> X.Experiment:
                 raise ValueError("record 2 (y/z readouts) is withdrawn: its lines cannot be compared across programs of "
                                  "different length, and z-all is no control of the readout chain (README, 'Квантовый "
                                  "микрофон'); run record 1 with --replay")
+            if args.shots and args.shots != L.REPLAY_SHOTS:
+                raise ValueError(f"record 1 compares bins of {L.REPLAY_SHOTS} shots: run it with that many, not "
+                                 f"{args.shots}")
             return X.listen_replay()
         case "whisper":
             if args.decoder and not args.message:
