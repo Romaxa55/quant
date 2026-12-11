@@ -10,13 +10,15 @@ own gates and barriers, and reads the GHZ coherence after each step. Steps:
   3w, 3ew         3 and 3e, then 1.6 us of idle on all seven roles before the readout
   phone-n         the coherent phone with E never touched
   phone           the coherent phone (qlab phone's coherent family)
+  phone-l         the coherent phone with E put in |+> just before CX(Q,E) instead of in the first layer
 
-E is always measured in Z (classical bit 6) at the end. In the coherent family E is in |+> and never read, and the
-hearing map (whisper step 3) found strong static ZZ between q0 (E) and its neighbours q1 (Q) and q2 (M). If that is
-what removed the coherence, the GHZ phase depends on E's Z value (+alpha or -alpha) and averages out over E; split by
-E's outcome, each half keeps it. Step n is read like the phone: its n roles in cos(phi) X + sin(phi) Y (the paper P at
--phi when Wigner has flipped it), phi = pi k / 7; the parity of those n bits is 2|c| cos(n phi + theta) plus lower
-frequencies, and 7 phases on [0, pi) keep frequency n apart from the others for every n <= 6.
+E is always measured in Z (classical bit 6) at the end. In the coherent family CX(Q,E) records nothing only if E is
+exactly in |+>. Every Tuna-9 qubit turns in idle (whisper steps 3, 5, 6); if E turns by beta while it waits for CX(Q,E),
+CX records the branch partly: over all shots the coherence is multiplied by |cos beta|, while each half split by E's Z
+outcome keeps it, the halves' phases 2 beta apart. A coupling of E to the GHZ qubits after CX(Q,E) would leave the same
+signature; phone-l tells the two apart. Step n is read like the phone: its n roles in cos(phi) X + sin(phi) Y (the
+paper P at -phi when Wigner has flipped it), phi = pi k / 7; the parity of those n bits is 2|c| cos(n phi + theta) plus
+frequencies n - 2, n - 4, ..., and 7 phases on [0, pi) keep frequency n apart from those for every n <= 6.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ class Step:
     wait: int  # idle cycles before the readout
     wigner: bool  # Wigner's V^dagger, X_Q X_R X_F, V: the paper ends at 1 - F and is read at -phi
     adds: str
+    late: bool = False  # E put in |+> just before CX(Q,E) instead of in the first layer
 
 
 STEPS = {s.name: s for s in (
@@ -60,16 +63,18 @@ STEPS = {s.name: s for s in (
     Step("6e", SIX, True, 0, False, "E in |+> and CX(Q,E) on 6: the phone before Wigner"),
     Step("phone-n", SIX, False, 0, True, "Wigner on 6 (4 more CZ): the phone with E untouched"),
     Step("phone", SIX, True, 0, True, "Wigner on 6e: the coherent phone"),
+    Step("phone-l", SIX, True, 0, True, "the coherent phone with E put in |+> just before CX(Q,E)", late=True),
 )}
 CHAIN = ("2", "3", "4", "5", "6")
-E_PAIRS = (("3", "3e"), ("6", "6e"), ("phone-n", "phone"))
+E_PAIRS = (("3", "3e"), ("6", "6e"), ("phone-n", "phone"), ("phone-n", "phone-l"))
 TIME_PAIRS = (("3", "3w"), ("3e", "3ew"))
 HIDE = 0.5  # E hides the coherence if all shots keep less than this share of what each E half keeps (95% both ways)
 KEEP = 0.8  # E does not hide it if all shots keep at least this share (95% lower bound)
+Z_TWO = 1.96  # two-sided 95%: the idle's ratio interval
 
 
 def rules() -> dict:
-    return {"shown_errors": P.RAYLEIGH_5SIGMA, "hide": HIDE, "keep": KEEP, "z95": P.Z95, "wait_cycles": WAIT,
+    return {"shown_errors": P.RAYLEIGH_5SIGMA, "hide": HIDE, "keep": KEEP, "z95": P.Z95, "z_two": Z_TWO, "wait_cycles": WAIT,
             "phases": P.PHASES, "steps": list(STEPS), "chain": list(CHAIN), "e_pairs": [list(p) for p in E_PAIRS],
             "time_pairs": [list(p) for p in TIME_PAIRS]}
 
@@ -91,7 +96,7 @@ def circuit(name: str, layout: Sequence[int], phi: float | None = None) -> Quant
     qc = QuantumCircuit(max(layout) + 1, len(ROLES), name=f"ladder-{name}-" + ("z" if phi is None
                                                                                 else f"p{round(math.degrees(phi))}"))
     qc.h(q["Q"])
-    if s.env:
+    if s.env and not s.late:
         qc.h(q["E"])
     qc.barrier()
     qc.cx(q["Q"], q["F"])
@@ -100,6 +105,8 @@ def circuit(name: str, layout: Sequence[int], phi: float | None = None) -> Quant
         qc.cx(q["F"], q["R"])
         qc.barrier()
     if s.env:
+        if s.late:
+            qc.h(q["E"])
         qc.cx(q["Q"], q["E"])
         qc.barrier()
 
@@ -268,18 +275,22 @@ def readout_flips(c0: dict[str, int], c1: dict[str, int]) -> list[tuple[float, f
             for i in range(len(ROLES))]
 
 
-def e_verdict(base: Result, env: Result) -> str:
-    """Does E hide the coherence of `env` (the same step with E in |+>), read by E's Z outcome?"""
+def e_verdict(env: Result) -> str:
+    """Does E hide the coherence of `env` (a step with E in |+>), read by E's Z outcome?"""
     keep, keep_se = env.split
     a, a_se = abs(env.all.c), env.all.se
     if not (env.e0.shown and env.e1.shown):
-        return "NO COHERENCE GIVEN E: not shown in both E halves, so reading E brings nothing back"
+        if env.all.shown:
+            return "HALVES TOO WEAK TO READ: all shots show coherence, but at least one E half does not"
+        return "NO COHERENCE GIVEN E: not shown in at least one E half, so reading E brings nothing back"
+    lo, hi = (a - P.Z95 * a_se) / keep, (a + P.Z95 * a_se) / (keep - P.Z95 * keep_se)
     if a + P.Z95 * a_se < HIDE * (keep - P.Z95 * keep_se):
         return (f"E HIDES THE COHERENCE: all shots keep {a / keep:.2f} of what each E half keeps (below {HIDE}); "
                 f"the halves' phases differ by {env.dtheta[0]:+.1f} deg")
     if a - P.Z95 * a_se >= KEEP * keep:
         return f"E DOES NOT HIDE IT: all shots keep {a / keep:.2f} of what each E half keeps (at least {KEEP})"
-    return f"PARTLY: all shots keep {a / keep:.2f} of what each E half keeps (between {HIDE} and {KEEP})"
+    return (f"PARTLY: all shots keep {a / keep:.2f} of what each E half keeps, one-sided 95% bounds [{lo:.2f}, "
+            f"{hi:.2f}]: neither below {HIDE} nor at least {KEEP}")
 
 
 def time_verdict(base: Result, idle: Result) -> str:
@@ -287,10 +298,12 @@ def time_verdict(base: Result, idle: Result) -> str:
     if not base.all.shown:
         return "CANNOT: no coherence shown before the idle"
     if not idle.all.shown:
-        return "TIME KILLS: 1.6 us of idle removes the coherence"
+        if b + P.Z95 * idle.all.se < HIDE * (a - P.Z95 * base.all.se):
+            return "TIME KILLS: 1.6 us of idle removes the coherence"
+        return "CANNOT: not shown after the idle, but too weak before it to tell a loss from noise"
     r = b / a
     se = r * math.hypot(idle.all.se / b, base.all.se / a)
-    lo, hi = r - 1.96 * se, r + 1.96 * se
+    lo, hi = r - Z_TWO * se, r + Z_TWO * se
     return (f"{'TIME HURTS' if hi < 1 else 'NO LOSS SHOWN'}: 1.6 us of idle keeps {r:.2f} of |c|, 95% "
             f"[{lo:.2f}, {hi:.2f}]")
 
@@ -314,17 +327,37 @@ def chain_verdict(res: dict[str, Result]) -> str:
 def reading(res: dict[str, Result], e: dict[str, str]) -> str:
     """Where the coherent phone's coherence goes, from the rules above."""
     ph, pn = res["phone"], res["phone-n"]
+    if not res["2"].all.shown:
+        return "Reading: none: even Q,F show no coherence (see the chain)"
     if ph.all.shown:
-        return "Reading: the coherent phone shows coherence this time (on 2026-12-10 it did not)"
+        return ("Reading: the coherent phone shows coherence this time (on 2026-12-10 it did not); E: "
+                + e["phone"].split(":")[0])
+    with_n = "with E untouched the phone keeps it" if pn.all.shown else "with E untouched it is not shown"
     if e["phone"].startswith("E HIDES"):
         return ("Reading: the phone's coherence is not destroyed but hidden in E: split by E's Z outcome, each half "
-                "keeps it" + (", and with E untouched the phone keeps it too" if pn.all.shown else
-                              "; with E untouched it is not shown"))
+                f"keeps it; {with_n}")
+    if e["phone"].startswith("PARTLY"):
+        return ("Reading: split by E's Z outcome each half shows coherence, but all shots keep too much of it to call "
+                f"it hidden (PARTLY); {with_n}")
     if pn.all.shown:
         return "Reading: with E untouched the phone keeps coherence; with E in |+> it is lost and reading E does not bring it back"
     if not res["6"].all.shown:
         return "Reading: the coherence is lost before Wigner, while the six-qubit state is built with E untouched (see the chain)"
     return "Reading: the six-qubit state keeps coherence with E untouched, and Wigner's gates (with E untouched) lose it"
+
+
+def mechanism(e: dict[str, str]) -> str:
+    """If E hides the phone's coherence: E's own phase before CX(Q,E), or a coupling of E after it?"""
+    if not e["phone"].startswith(("E HIDES", "PARTLY")):
+        return "Mechanism: CANNOT: E does not hide the phone's coherence"
+    late = e["phone-l"]
+    if late.startswith("E DOES NOT HIDE IT"):
+        return ("Mechanism: E'S OWN PHASE BEFORE CX(Q,E): put in |+> just before CX(Q,E) (phone-l), E no longer hides "
+                "the coherence")
+    if late.startswith(("E HIDES", "PARTLY")):
+        return ("Mechanism: A COUPLING OF E AFTER CX(Q,E): E hides the coherence even when put in |+> just before "
+                "CX(Q,E) (phone-l)")
+    return "Mechanism: UNRESOLVED: phone-l " + late.split(":")[0]
 
 
 def parity_acf(step: Step, shots: Sequence[np.ndarray], lag: int = 1) -> tuple[float, float]:
@@ -382,10 +415,16 @@ def analyze_counts(counts: Sequence[dict[str, int]], j: int = P.PHASES,
     lines.append("Shown (|c| > " + f"{P.RAYLEIGH_5SIGMA} errors): "
                  + ", ".join(f"{s} {'yes' if res[s].all.shown else 'no'}" for s in STEPS))
     lines.append(chain_verdict(res))
+    lines.append("  (descriptive) along the chain, |c| change in errors of the difference: " + ", ".join(
+        f"{a}->{b} {(abs(res[b].all.c) - abs(res[a].all.c)) / math.hypot(res[a].all.se, res[b].all.se):+.1f}"
+        for a, b in zip(CHAIN, CHAIN[1:])))
     e = {}
     for base, env in E_PAIRS:
-        e[env] = e_verdict(res[base], res[env])
+        e[env] = e_verdict(res[env])
         lines.append(f"E, {base} -> {env}: |c| {abs(res[base].all.c):.4f} -> {abs(res[env].all.c):.4f}: {e[env]}")
+    lines.append("  (descriptive) theta(E=1) - theta(E=0): " + ", ".join(
+        f"{s} {res[s].dtheta[0]:+.1f} +- {res[s].dtheta[1]:.1f}" for s in ("3e", "3ew", "6e", "phone", "phone-l"))
+        + " deg (after Wigner the branches swap, so the same cause flips the sign)")
     t = {}
     for base, idle in TIME_PAIRS:
         t[idle] = time_verdict(res[base], res[idle])
@@ -396,10 +435,12 @@ def analyze_counts(counts: Sequence[dict[str, int]], j: int = P.PHASES,
         lines.append(f"  (descriptive) theta(E=1) - theta(E=0) moves by {dd:+.1f} +- {math.hypot(d0[1], d1[1]):.1f} deg "
                      f"over 1.6 us of idle (3e -> 3ew)")
     lines.append(reading(res, e))
+    lines.append(mechanism(e))
     if shots is not None:
         lines.append("Per-shot parity, lag-1 autocorrelation in the phase circuits (descriptive; a phase that wanders "
                      "slower than a shot would show here): " + ", ".join(
                          f"{s} {metrics['steps'][s]['parity_acf1']:+.4f}" for s in STEPS)
                      + f" (each +- {metrics['steps']['2']['parity_acf1_se']:.4f})")
-    metrics["verdicts"] = {"chain": chain_verdict(res), "e": e, "time": t, "reading": reading(res, e)}
+    metrics["verdicts"] = {"chain": chain_verdict(res), "e": e, "time": t, "reading": reading(res, e),
+                           "mechanism": mechanism(e)}
     return res, lines, metrics

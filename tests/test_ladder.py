@@ -44,7 +44,7 @@ def _run(qcs, shots=8192, seed=5, memory=False):
 
 def test_plan_matches_the_phone_gate_for_gate():
     qcs = LD.plan()
-    assert len(qcs) == len(LD.STEPS) * (1 + P.PHASES) + 2 == 90
+    assert len(qcs) == len(LD.STEPS) * (1 + P.PHASES) + 2 == 98
     assert len({qc.name for qc in qcs}) == len(qcs) and all(qc.num_clbits == 7 for qc in qcs)
     six = {Q[r] for r in P.MEASURED}
     assert _ops(LD.circuit("6e", P.DEFAULT_LAYOUT), six) == _ops(P.circuit(P.CONTROL, P.DEFAULT_LAYOUT))
@@ -54,7 +54,11 @@ def test_plan_matches_the_phone_gate_for_gate():
         assert not [op for op in _ops(LD.circuit(name, P.DEFAULT_LAYOUT, 0.3)) if Q["E"] in op[1]
                     and op[0] not in ("measure", "barrier", "delay")]
     cz = {name: sum(op[0] == "cx" for op in _ops(LD.circuit(name, P.DEFAULT_LAYOUT))) for name in LD.STEPS}
-    assert cz == {"2": 1, "3": 2, "3e": 3, "3w": 2, "3ew": 3, "4": 3, "5": 4, "6": 5, "6e": 6, "phone-n": 9, "phone": 10}
+    assert cz == {"2": 1, "3": 2, "3e": 3, "3w": 2, "3ew": 3, "4": 3, "5": 4, "6": 5, "6e": 6, "phone-n": 9, "phone": 10,
+                  "phone-l": 10}
+    late = _ops(LD.circuit("phone-l", P.DEFAULT_LAYOUT))
+    on_e = [op for op in late if Q["E"] in op[1] and op[0] not in ("barrier", "measure")]
+    assert [op[0] for op in on_e[:2]] == ["h", "cx"]  # E's first gate is the H just before CX(Q,E)
     delays = [i for i in LD.circuit("3ew", P.DEFAULT_LAYOUT).data if i.operation.name == "delay"]
     assert len(delays) == len(P.ROLES) and {i.operation.duration for i in delays} == {LD.WAIT}
 
@@ -63,7 +67,7 @@ def test_ideal_ladder_keeps_coherence_everywhere():
     res, lines, metrics = LD.analyze_counts(_run(LD.plan()))
     for name, r in res.items():
         assert abs(r.all.c) == pytest.approx(0.5, abs=0.01) and r.pop == 1, name
-    for name in ("3e", "6e", "phone"):
+    for name in ("3e", "6e", "phone", "phone-l"):
         assert abs(res[name].dtheta[0]) < 5 * res[name].dtheta[1]
         assert 0.47 < res[name].e_one < 0.53
     v = metrics["verdicts"]
@@ -89,7 +93,39 @@ def test_zz_with_e_hides_the_coherence_and_reading_e_brings_it_back():
     assert res["phone-n"].all.shown and res["6"].all.shown
     assert all(metrics["verdicts"]["e"][s].startswith("E HIDES THE COHERENCE") for s in ("3e", "6e", "phone"))
     assert metrics["verdicts"]["reading"].startswith("Reading: the phone's coherence is not destroyed but hidden in E")
-    assert "and with E untouched the phone keeps it too" in metrics["verdicts"]["reading"]
+    assert "with E untouched the phone keeps it" in metrics["verdicts"]["reading"]
+    assert metrics["verdicts"]["e"]["phone-l"].startswith("E HIDES THE COHERENCE")
+    assert metrics["verdicts"]["mechanism"].startswith("Mechanism: A COUPLING OF E AFTER CX(Q,E)")
+
+
+def _after_first_barrier(qc: QuantumCircuit, extra) -> QuantumCircuit:
+    names = [i.operation.name for i in qc.data]
+    at = names.index("barrier") + 1
+    new = qc.copy_empty_like()
+    for k, inst in enumerate(qc.data):
+        if k == at:
+            extra(new)
+        new.append(inst)
+    return new
+
+
+def test_e_turning_before_cx_hides_the_coherence_and_putting_e_in_late_keeps_it():
+    beta = math.radians(80)
+    qcs = [_after_first_barrier(qc, lambda c: c.rz(beta, Q["E"])) if not qc.name.startswith("ladder-readout") else qc
+           for qc in LD.plan()]
+    res, _, metrics = LD.analyze_counts(_run(qcs))
+    v = metrics["verdicts"]
+    assert all(v["e"][s].startswith("E HIDES THE COHERENCE") for s in ("3e", "6e", "phone"))
+    assert v["e"]["phone-l"].startswith("E DOES NOT HIDE IT") and res["phone-l"].all.shown
+    assert v["mechanism"].startswith("Mechanism: E'S OWN PHASE BEFORE CX(Q,E)")
+    # |cos 80 deg| = 0.17 of 0.5 is still shown over all shots; the reading keeps E's verdict
+    assert v["reading"] == ("Reading: the coherent phone shows coherence this time (on 2026-12-10 it did not); "
+                            "E: E HIDES THE COHERENCE")
+    for s in ("3e", "3ew", "6e"):
+        assert abs(res[s].dtheta[0]) == pytest.approx(160, abs=4)
+    assert res["phone"].dtheta[0] == pytest.approx(-res["6e"].dtheta[0], abs=6)  # the branches swap after Wigner
+    assert abs((res["3ew"].dtheta[0] - res["3e"].dtheta[0] + 180) % 360 - 180) < 5 * math.hypot(
+        res["3e"].dtheta[1], res["3ew"].dtheta[1])  # the idle after CX(Q,E) does not move it
 
 
 def _step_of(qc):
@@ -100,7 +136,7 @@ def test_weak_zz_does_not_hide_it():
     qcs = [_with(qc, _zz(0.3)) if not qc.name.startswith("ladder-readout") and LD.STEPS[_step_of(qc)].env else qc
            for qc in LD.plan()]
     _, _, metrics = LD.analyze_counts(_run(qcs))
-    assert all(metrics["verdicts"]["e"][s].startswith("E DOES NOT HIDE IT") for s in ("3e", "6e", "phone"))
+    assert all(metrics["verdicts"]["e"][s].startswith("E DOES NOT HIDE IT") for s in ("3e", "6e", "phone", "phone-l"))
 
 
 def test_a_qubit_that_loses_its_phase_breaks_the_chain_where_it_joins():
@@ -133,6 +169,26 @@ def test_time_rule():
     assert LD.time_verdict(base, LD.step_result(LD.STEPS["3w"], z, _formula("3w", 0.2, -1.0))).startswith("TIME HURTS")
     assert LD.time_verdict(base, LD.step_result(LD.STEPS["3w"], z, _formula("3w", 0.4, 2.0))).startswith("NO LOSS SHOWN")
     assert LD.time_verdict(base, LD.step_result(LD.STEPS["3w"], z, _formula("3w", 0.0, 0.0))).startswith("TIME KILLS")
+    weak = LD.step_result(LD.STEPS["3"], z, _formula("3", 0.012, 0.5, 20_000))  # about 6 errors
+    assert weak.all.shown
+    assert LD.time_verdict(weak, LD.step_result(LD.STEPS["3w"], z, _formula("3w", 0.006, 0.5, 20_000))).startswith(
+        "CANNOT: not shown after the idle, but too weak")
+
+
+def test_a_half_with_no_shots_and_the_partly_reading():
+    z = {"0000000": 50_000, "0000111": 50_000}
+    r = LD.step_result(LD.STEPS["3e"], z, _formula("3e", 0.4, 0.3))  # E always reads 0: the E = 1 half is empty
+    assert r.e1.shots == 0 and math.isnan(r.split[0])
+    assert LD.e_verdict(r).startswith("HALVES TOO WEAK TO READ")
+
+    class R:
+        def __init__(self, shown):
+            self.all = type("C", (), {"shown": shown})()
+
+    res = {"2": R(True), "6": R(True), "phone": R(False), "phone-n": R(True)}
+    text = LD.reading(res, {"phone": "PARTLY: all shots keep 0.62 ..."})
+    assert "PARTLY" in text and "does not bring it back" not in text
+    assert LD.reading(res | {"2": R(False)}, {"phone": "PARTLY"}).startswith("Reading: none")
 
 
 def test_parity_autocorrelation_sees_a_wandering_phase_only():
