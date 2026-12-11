@@ -144,3 +144,320 @@ def test_from_run_reanalyses_a_calibration_and_decoder_needs_message(tmp_path, c
     assert capsys.readouterr().out.splitlines()[1:] == W.analyze_calibration(counts)[0]
     assert main(["whisper", "--decoder", "1:10,6:20", "-s", "10"]) == 2
     assert "--decoder goes with --message" in capsys.readouterr().err
+
+
+def _controls_counts(extra=None, shots=6000, drift=None):
+    """Step-3 circuits on Aer; extra = {(sender, receiver): degrees} turns injected after the sender's measurement;
+    drift = {qubit: degrees} a turn growing linearly over the map, from 0 at the first reference to the full value at
+    the last."""
+    circuits = []
+    rows = [f"whisper-map-{'none' if r in ('start', 'end') else f'q{r}'}" for r in W.MAP_ROWS]
+    for qc in W.controls_plan():
+        qc = qc.copy()
+        second = None
+        if qc.name.startswith("whisper-map-"):
+            second = [k for k, i in enumerate(qc.data) if i.operation.name == "barrier"][1]
+        if extra and qc.name.startswith("whisper-map-q"):
+            sender = int(qc.name.split("-")[2][1:])
+            for (s, r), deg in extra.items():
+                if s == sender:
+                    qc.data.insert(second, CircuitInstruction(RZGate(math.radians(deg)), [qc.qubits[r]]))
+        if drift and second is not None:
+            base = qc.name.rsplit("-", 1)[0] if qc.name.endswith(("-start", "-end")) else qc.name
+            row = rows.index(base[:-2]) if not qc.name.endswith("-end") else len(rows) - 1
+            for r, deg in drift.items():
+                qc.data.insert(second, CircuitInstruction(RZGate(math.radians(deg * row / (len(rows) - 1))),
+                                                          [qc.qubits[r]]))
+        circuits.append(qc)
+    sim = AerSimulator(seed_simulator=4)
+    res = sim.run(transpile(circuits, sim, optimization_level=1), shots=shots).result()
+    return [res.get_counts(i) for i in range(len(circuits))]
+
+
+def test_controls_on_an_ideal_chip_nothing_gets_through_and_the_map_is_flat():
+    lines, m = W.analyze_controls(_controls_counts())
+    assert all(abs(v["turn_deg"]) < 5 * v["turn_se"] for v in m["map"].values())
+    assert m["specific"] == []
+    assert all(v["norm"] <= W.PAST_NORM for v in m["past"].values())
+    assert all(m["bell"][b]["sigma"] <= 5 for b in "xyz")
+    assert all(abs(m["bell"][b]["bit1"]) < 0.05 for b in "xyz")  # half of a Bell pair: no direction at all
+    assert m["bell"]["agree_with_q3"] == pytest.approx(1, abs=1e-9) and m["bell"]["helper_zero"] == pytest.approx(1)
+    assert sum("NOT seen" in line for line in lines) == 1  # the past rule judges q1; q6 is descriptive
+    assert any(line.startswith("  q6:") and "descriptive" in line for line in lines)
+    assert m["drifting"] == []
+
+
+def _past(e_none: float, e_q3: float, n: int = 10 ** 6) -> list[dict[str, int]]:
+    """the 8 past circuits with q1's <X> given (none, q3, q3, none) and <Y> = 0; q3 and q6 read 0."""
+    def c(e):
+        ones = round(n * (1 - e) / 2)
+        return {"000": n - ones, "010": ones}
+    return [c(e_none), c(e_q3), c(e_q3), c(e_none)] + [c(0.0)] * 4
+
+
+def test_the_past_rule_needs_both_many_errors_and_a_real_move():
+    counts = _controls_counts()
+    lines, m = W.analyze_controls(_past(0.95, 0.97) + counts[8:])
+    assert m["past"]["q1"]["norm"] > 5 * W.PAST_NORM and m["past"]["q1"]["d"] < W.PAST_MIN
+    assert any(line.startswith("  q1:") and "NOT seen" in line for line in lines)
+    lines, m = W.analyze_controls(_past(0.95, 0.6) + counts[8:])
+    assert m["past"]["q1"]["d"] == pytest.approx(0.35, abs=0.01)
+    assert any(line.startswith("  q1:") and "DIFFERENCE" in line for line in lines)
+
+
+def test_every_target_takes_max_batch():
+    import inspect
+
+    from qlab import backends as B
+    for cls in (B.IBMTarget, B.BackendTarget):
+        assert "max_batch" in inspect.signature(cls.run).parameters, cls.__name__
+
+
+def test_the_map_finds_a_pair_that_hears_more_than_the_rest():
+    _, m = W.analyze_controls(_controls_counts({(3, 1): 25.0}))
+    assert m["map"]["q3->q1"]["turn_deg"] == pytest.approx(25, abs=3)
+    assert any(s.startswith("q3->q1") for s in m["specific"])
+    assert not any(s.startswith("q3->q6") for s in m["specific"])
+
+
+def test_controls_circuits_keep_their_order_on_the_device_model():
+    model = GenericBackendV2(num_qubits=9, basis_gates=["cz", "rz", "sx", "x"], coupling_map=TUNA9, seed=1)
+    exp = X.whisper_controls()
+    pm = generate_preset_pass_manager(backend=model, seed_transpiler=7, **exp.transpile)
+    isa = dict(zip([qc.name for qc in exp.circuits], pm.run(exp.circuits), strict=True))
+    past = isa["whisper-past-q3-x-1"]
+    order = [(i.operation.name, past.find_bit(i.qubits[0]).index) for i in past.data if i.operation.name == "measure"]
+    assert order[-1] == ("measure", W.NEAR) and {q for _, q in order[:-1]} == set(W.RECEIVERS)
+    bell = isa["whisper-bell-1-z"]
+    assert sum(i.operation.name == "cz" for i in bell.data) == 3
+    assert len(exp.circuits) == 36 and exp.max_batch == 4
+    names = [qc.name for qc in exp.circuits]
+    assert len(set(names)) == len(names)
+    assert names[:4] == ["whisper-past-none-x-1", "whisper-past-q3-x-1", "whisper-past-q3-x-2", "whisper-past-none-x-2"]
+    assert names[8:10] == ["whisper-map-none-x-start", "whisper-map-none-y-start"]
+    assert names[-8:-6] == ["whisper-map-none-x-end", "whisper-map-none-y-end"]
+    pairs = [(names[k], names[k + 1]) for k in range(8, len(names), 2)]
+    assert all(k // 4 == (k + 1) // 4 for k in range(8, len(names), 2)), pairs  # each compared pair in one batch
+    m = isa["whisper-map-q3-y"]
+    ops = [i.operation.name for i in m.data]
+    last_bar = max(k for k, o in enumerate(ops) if o == "barrier")
+    assert all(o == "measure" for o in ops[last_bar + 1:]) and ops.count("measure") == 9
+
+
+def test_circular_median_keeps_a_cluster_across_180():
+    med, spread = W._circ_median([165, 170, 175, 178, -179, -176, -172, -170])
+    assert abs(W._wrap(med - 177)) < 4 and spread < 30
+
+
+def test_the_map_removes_a_slow_drift_and_does_not_judge_a_qubit_that_drifts_too_much():
+    _, m = W.analyze_controls(_controls_counts(drift={1: 6.0}))
+    assert m["qubits"]["q1"]["drift_deg"] == pytest.approx(6, abs=2)
+    assert all(abs(m["map"][f"q{s}->q1"]["turn_deg"]) < 3 for s in W.ALL if s != 1)
+    assert m["specific"] == [] and m["drifting"] == []
+    _, m = W.analyze_controls(_controls_counts({(3, 1): 25.0}, drift={1: 20.0}))
+    assert m["drifting"] == ["q1"] and not any(s.startswith("q3->q1") for s in m["specific"])
+
+
+T = 1796954400  # 2026-12-11 02:00:00 UTC
+
+
+def _loud_decoder():
+    _, metrics = W.analyze_calibration(_run(W.calibration_plan()))
+    return {r: metrics["decoder_loud"][f"q{r}"]["angle_deg"] for r in W.RECEIVERS}
+
+
+def test_time_bits_and_the_fixed_order():
+    assert W.bits_time(W.time_bits(T)) == T and W.utc(T) == "2026-12-11 02:00:00 UTC"
+    assert sorted(W.BEACON_ORDER) == list(range(W.BEACON_BITS))
+    import random
+
+    o = list(range(W.BEACON_BITS))
+    random.Random(20261211).shuffle(o)
+    assert tuple(o) == W.BEACON_ORDER
+    send = W.beacon_plan("send", T, {1: 0.0, 6: 0.0})
+    bits = W.time_bits(T)
+    for k, qc in enumerate(send):
+        measured = [qc.find_bit(i.qubits[0]).index for i in qc.data if i.operation.name == "measure"][:-2]
+        assert measured == ([W.LOUD] if bits[W.BEACON_ORDER[k]] else [])
+    for kind in ("before", "after"):
+        assert all(sum(i.operation.name == "measure" for i in qc.data) == 2 for qc in W.beacon_plan(kind, T, {1: 0, 6: 0}))
+
+
+def test_the_beacon_gets_through_now_and_listening_before_hears_nothing():
+    dec = _loud_decoder()
+    sent = W.analyze_beacon(_run(W.beacon_plan("send", T, dec), shots=2000), T, "send")
+    q1 = sent[1]["receivers"]["q1"]
+    assert q1["sigma"] > 5 and q1["decoded_time"] == T and q1["agree"] == 32
+    assert "the beacon got through now" in sent[0][1]
+    lines, m = W.analyze_beacon(_run(W.beacon_plan("before", T, dec), shots=2000), T, "before")
+    assert all(abs(v["sigma"]) <= 5 for v in m["receivers"].values())
+    assert sum("message from the future NOT seen" in line for line in lines) == 2
+
+
+def test_a_slow_drift_while_listening_is_not_a_message_from_the_future():
+    """HELLO's lesson: a drift of q6 lined up with the bits looked like 14 shot-noise errors."""
+    dec = _loud_decoder()
+    circuits = []
+    for k, qc in enumerate(W.beacon_plan("before", T, dec)):
+        qc = qc.copy()
+        second = [j for j, i in enumerate(qc.data) if i.operation.name == "barrier"][1]
+        qc.data.insert(second, CircuitInstruction(RZGate(math.radians(15.0 * k / 31)), [qc.qubits[6]]))
+        circuits.append(qc)
+    sim = AerSimulator(seed_simulator=11)
+    res = sim.run(transpile(circuits, sim, optimization_level=1), shots=8192).result()
+    _, m = W.analyze_beacon([res.get_counts(i) for i in range(len(circuits))], T, "before")
+    assert abs(m["receivers"]["q6"]["trend"]) > 0.05
+    assert abs(m["receivers"]["q6"]["sigma"]) <= 5
+
+
+def test_beacon_guards_and_cli(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    dec = W.BEACON_DECODER
+    assert T == W.BEACON_T
+    with pytest.raises(ValueError, match="too late"):
+        X.whisper_beacon("before", T, dec, now=T - 29 * 60)
+    assert len(X.whisper_beacon("before", T, dec, now=T - 31 * 60).circuits) == 32
+    with pytest.raises(ValueError, match="not before"):
+        X.whisper_beacon("send", T, dec, now=T - 1)
+    with pytest.raises(ValueError, match="new plan"):
+        X.whisper_beacon("send", T + 60, dec, now=T + 120)
+    with pytest.raises(ValueError, match="new plan"):
+        X.whisper_beacon("send", T, {1: 150.0, 6: -120.0}, now=T + 60)
+    exp = X.whisper_beacon("after", T, dec, now=T + 60)
+    assert exp.meta["beacon"]["bits"] == W.time_bits(T) and len(exp.circuits) == 32
+    assert exp.memory and exp.save_shots
+    assert main(["whisper", "--beacon", "before", "-s", "10"]) == 2
+    assert "--beacon needs --at" in capsys.readouterr().err
+    assert main(["whisper", "--at", "2026-12-11T02:00:00Z", "-s", "10"]) == 2
+    capsys.readouterr()
+    assert main(["whisper", "--beacon", "send", "--at", "2026-12-11T02:00:00Z", "--controls", "-s", "10"]) == 2
+    assert "runs of their own" in capsys.readouterr().err
+    counts = _run(exp.circuits, shots=500)
+    run = tmp_path / "beacon.json"
+    run.write_text(json.dumps({"experiment": "whisper-beacon-after", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": exp.meta}))
+    assert main(["whisper", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_beacon(counts, T, "after")[0]
+    bad = dict(exp.meta, beacon=dict(exp.meta["beacon"], order=list(range(32))))
+    run.write_text(json.dumps({"experiment": "whisper-beacon-after", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": bad}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    assert "another bit order" in capsys.readouterr().err
+
+
+def test_from_run_of_controls_refuses_other_circuits(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    exp = X.whisper_controls()
+    counts = _controls_counts()
+    run = tmp_path / "controls.json"
+    run.write_text(json.dumps({"experiment": "whisper-controls", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": exp.meta}))
+    assert main(["whisper", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_controls(counts)[0]
+    names = exp.meta["circuits"]
+    run.write_text(json.dumps({"experiment": "whisper-controls", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": dict(exp.meta, circuits=names[1:] + names[:1])}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    assert "other circuits" in capsys.readouterr().err
+
+
+def _pair_counts(extra: float = 0.0, drift: float = 0.0, common: float = 0.0, blur: float = 0.0):
+    """Both senders turn the receivers as q3 did in the probes (q6 also by `common`); q3 adds `extra` deg to q6, or
+    shortens q6's vector by mixing turns of +-`blur` deg (half the shots each)."""
+    plan, circuits, halves = W.pair_plan(), [], []
+    for j, qc in enumerate(plan):
+        sender = int(qc.name.split("-q")[1].split("-")[0])
+        for sign in ((1, -1) if blur and sender == W.NEAR else (0,)):
+            c = qc.copy()
+            second = [k for k, i in enumerate(c.data) if i.operation.name == "barrier"][1]
+            for r, deg in TURN.items():
+                deg += drift * j / (len(plan) - 1) + (extra if r == 6 and sender == W.NEAR else 0.0)
+                deg += (common + sign * blur) if r == 6 else 0.0
+                c.data.insert(second, CircuitInstruction(RZGate(math.radians(deg)), [c.qubits[r]]))
+            circuits.append(c)
+            halves.append(j)
+    sim = AerSimulator(seed_simulator=5)
+    shots = [4096 if halves.count(j) == 2 else 8192 for j in halves]
+    tqc = transpile(circuits, sim, optimization_level=1)
+    out: list[dict[str, int]] = [{} for _ in plan]
+    for c, j, n in zip(tqc, halves, shots, strict=True):
+        for key, v in sim.run(c, shots=n).result().get_counts().items():
+            out[j][key] = out[j].get(key, 0) + v
+    return out
+
+
+def _line(lines, head):
+    return next(s for s in lines if s.startswith(head))
+
+
+def test_pair_plan_alternates_q3_and_q5_inside_every_batch():
+    plan = W.pair_plan()
+    assert len(plan) == 4 * W.PAIR_BATCHES and X.whisper_pair().max_batch == 4
+    for b in range(W.PAIR_BATCHES):
+        names = [qc.name for qc in plan[4 * b:4 * b + 4]]
+        senders = [int(n.split("-q")[1].split("-")[0]) for n in names]
+        assert senders == ([3, 5, 5, 3] if b % 4 < 2 else [5, 3, 3, 5])
+        assert all(n.endswith("-hello" if b % 2 else "-across") for n in names)
+    for kind in W.PAIR_SETS:
+        orders = [b % 4 < 2 for b in range(W.PAIR_BATCHES) if W.pair_set(b) == kind]
+        assert len(orders) == 20 and sum(orders) == 10  # ABBA and BAAB balanced inside each set
+    near, far = plan[0], plan[1]
+    assert [i.operation.name for i in near.data] == [i.operation.name for i in far.data]
+
+
+def test_pair_finds_the_predicted_turn_and_nothing_on_an_ideal_chip():
+    lines, m = W.analyze_pair(_pair_counts())
+    assert abs(m["across-q6"]["diff"]) < 3 * m["across-q6"]["se"]
+    assert "is excluded" in _line(lines, "  across q6:") and "NOT replicated" in _line(lines, "  hello q6:")
+    assert "descriptive" in _line(lines, "  across q1:") and "+0.004" in _line(lines, "  hello q1:")
+    lines, m = W.analyze_pair(_pair_counts(extra=2.4))
+    assert "CONFIRMED" in _line(lines, "  across q6:") and "REPLICATED" in _line(lines, "  hello q6:")
+    assert m["across-q6"]["diff"] == pytest.approx(0.0208, abs=0.005)
+    lines, _ = W.analyze_pair(_pair_counts(extra=-2.4))
+    assert "OPPOSITE" in _line(lines, "  across q6:") and "OPPOSITE to HELLO" in _line(lines, "  hello q6:")
+
+
+def test_pair_slow_drift_is_not_a_difference():
+    lines, m = W.analyze_pair(_pair_counts(drift=-10.0))
+    assert "is excluded" in _line(lines, "  across q6:") and abs(m["across-q6"]["sigma"]) < 4
+
+
+def test_pair_a_length_difference_is_not_a_turn():
+    lines, m = W.analyze_pair(_pair_counts(blur=19.1))
+    assert "is excluded" in _line(lines, "  across q6:") and "REPLICATED" in _line(lines, "  hello q6:")
+
+
+def test_pair_says_unclear_when_q6_is_not_across_the_reading():
+    lines, m = W.analyze_pair(_pair_counts(blur=19.1, common=-20.0))
+    assert m["across-q6"]["vector_off_deg"] < -W.PAIR_ALIGN_DEG
+    assert "unclear: q6's vector" in _line(lines, "  across q6:")
+    assert "CONFIRMED" not in _line(lines, "  across q6:")
+
+
+def test_pair_cli_guards_and_from_run(tmp_path, capsys):
+    import json
+
+    from qlab.cli import main
+
+    assert main(["whisper", "--pair", "--controls", "-s", "10"]) == 2
+    assert "runs of their own" in capsys.readouterr().err
+    exp, counts = X.whisper_pair(), _pair_counts()
+    run = tmp_path / "pair.json"
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": exp.meta}))
+    assert main(["whisper", "--from-run", str(run)]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == W.analyze_pair(counts)[0]
+    names = exp.meta["circuits"]
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": dict(exp.meta, circuits=names[::-1])}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
+    angles = dict(exp.meta, read_deg={"across": {"q1": 0.0, "q6": 0.0}, "hello": exp.meta["read_deg"]["hello"]})
+    run.write_text(json.dumps({"experiment": "whisper-pair", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": counts, "meta": angles}))
+    assert main(["whisper", "--from-run", str(run)]) == 2
