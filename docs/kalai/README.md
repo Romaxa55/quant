@@ -82,6 +82,8 @@ uv run qlab fdnc --from-run runs/20261210-142859-fdnc_4-2-5-qi_Tuna-9.json --sha
 uv run qlab fdnc --from-run runs/20261210-230735-fdnc_0-1-4-qi_Tuna-9.json   # шестой прогон: NO VERDICT, копии затухли при k = 8
 uv run qlab fdnc --from-run runs/20261210-230735-fdnc_0-1-4-qi_Tuna-9.json --use-rounds 1,2,4   # основной анализ по плану: HINT, d negative
 uv run python scripts/fdnc_run6_explore.py   # шестой прогон: разведочный разбор (части прогона, состояние A)
+uv run python scripts/fdnc_run7c_check.py    # седьмой прогон: проверка схем (экземпляры и пробы)
+uv run python scripts/fdnc_run7c_explore.py  # седьмой прогон: разведка после данных (состояние A в частях с CX)
 uv run python scripts/fdnc_sign_check.py   # теорема о знаке на модели
 uv run qlab fdnc --triple 0,1,4 --rounds 1,2,4,8 --preps 0+,0- --phase-robust-bell --twirl 32 --copies 16 -s 8192 -t qi:Tuna-9   # шестой прогон
 uv run qlab fdnc --stim --triple 0,1,4 --rounds 1,2,4,8 --preps 0+,0- --phase-robust-bell --twirl 32 --copies 16 -s 8192   # он же на модели
