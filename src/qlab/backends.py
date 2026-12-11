@@ -283,7 +283,12 @@ def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit
     return match_qi_jobs(records, circuits, expected)
 
 
-IBM_TERMINAL = ("RuntimeJobFailureError", "RuntimeInvalidStateError", "RuntimeJobMaxTimeoutError")
+IBM_ENDED = {  # RuntimeJobV2.result(): the job ended on IBM, fetching it again fails the same way
+    "RuntimeJobFailureError": "the job ended on IBM without results: run again",
+    "RuntimeInvalidStateError": "the job was cancelled on IBM: run again",
+    "RuntimeJobMaxTimeoutError": "the job hit IBM's execution-time limit: a plain re-run hits it again; "
+                                 "use fewer shots or circuits",
+}
 
 
 def _ibm_kept(job_id: str) -> str:
@@ -291,14 +296,25 @@ def _ibm_kept(job_id: str) -> str:
 
 
 def _ibm_maybe_created(exc: BaseException) -> bool:
-    """No answer came back, so IBM may have accepted the job. A 503 (maintenance) is an answer, but the
-    library raises it with status_code -1 too; its message names the maintenance mode."""
-    return _transient(exc) and "maintenance mode" not in str(exc)
+    """sampler.run raised, but IBM may have accepted the job.
+
+    qiskit-ibm-runtime 0.52 (QiskitRuntimeService._run) re-raises a failed job POST as
+    IBMRuntimeError("Failed to run program: ...") from None; the RequestsApiError stays in __context__.
+    status_code -1 means no HTTP answer (connection dropped, read timeout, or urllib3 gave up retrying a 5xx,
+    which a gateway may return after the job was accepted). A status code (4xx, 429) is an answer: nothing was
+    created. A bare RequestsApiError comes from the GETs before the POST (usage, backend status): nothing was sent.
+    """
+    if type(exc).__name__ == "IBMRuntimeError" and "Failed to run program" in str(exc):
+        return getattr(exc.__context__, "status_code", None) == -1
+    return isinstance(exc, OSError)  # e.g. requests' JSONDecodeError on a 2xx answer: the POST went through
 
 
 def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool, job_id: str) -> list[RunResult]:
+    if pub_results is None:  # RuntimeJobV2.result() returns None for an empty result
+        raise TargetError(f"IBM job {job_id} returned no result{_ibm_kept(job_id)}")
     if len(pub_results) != len(circuits):
-        raise TargetError(f"IBM job {job_id} has {len(pub_results)} results, experiment expects {len(circuits)}")
+        raise TargetError(f"IBM job {job_id} has {len(pub_results)} results, experiment expects {len(circuits)} "
+                          "(is the job from this experiment?)")
     out = []
     for pub, circ in zip(pub_results, circuits, strict=True):
         try:
@@ -342,13 +358,16 @@ class IBMTarget:
         isa = _transpile(circuits, self.backend, transpile_options)
         sampler = SamplerV2(mode=self.backend)
         sampler.options.dynamical_decoupling.enable = True
-        sampler.options.environment.job_tags = ["qlab", *tags]
+        job_tags = ["qlab", *tags]
+        sampler.options.environment.job_tags = job_tags
         try:
             job = sampler.run(isa, shots=shots)
         except Exception as exc:
-            lost = ("; the job may have been created on IBM anyway: before running again, look for a new job "
-                    "tagged 'qlab' (IBM Quantum dashboard, or QiskitRuntimeService().jobs(job_tags=['qlab'], limit=5)) "
-                    "and read it with --job-id <id>; a plain re-run spends plan minutes on a duplicate"
+            lost = ("; one or more jobs may have been created on IBM anyway: before running again, list them "
+                    "(IBM Quantum dashboard, or uv run python -c \"from qlab.backends import ibm_service; "
+                    "[print(j.job_id(), j.creation_date, j.status()) for j in "
+                    f"ibm_service().jobs(job_tags={job_tags!r}, limit=5)]\"), read one with --job-id <id> and cancel "
+                    "the others; a plain re-run spends plan minutes on a duplicate"
                     if _ibm_maybe_created(exc) else "")
             raise TargetError(f"IBM submission to {self.backend.name}: {type(exc).__name__}: {exc}{lost}") from exc
         job_id = job.job_id()
@@ -357,8 +376,8 @@ class IBMTarget:
         try:
             pub_results = job.result()
         except Exception as exc:
-            hint = ("; the job ended on IBM without results: run again" if type(exc).__name__ in IBM_TERMINAL
-                    else f"; fetch later with --job-id {job_id}")
+            ended = IBM_ENDED.get(type(exc).__name__)
+            hint = f"; {ended}" if ended else f"; fetch later with --job-id {job_id}"
             raise TargetError(f"IBM job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}{hint}") from exc
         return Execution(
             self.spec, self.backend.name, True,
@@ -382,12 +401,13 @@ def fetch_ibm_job(job_id: str, circuits: Sequence[QuantumCircuit], *, memory: bo
     try:
         job = ibm_service().job(job_id)
         pub_results = job.result()
+        backend_name = job.backend().name
     except TargetError:
         raise
     except Exception as exc:
         raise TargetError(f"IBM job {job_id}: {type(exc).__name__}: {exc}") from exc
     return Execution(
-        f"ibm:{job.backend().name}", job.backend().name, True,
+        f"ibm:{backend_name}", backend_name, True,
         _bitarray_results(pub_results, circuits, memory, job_id), [job_id],
         quantum_seconds=_job_usage(job),
     )

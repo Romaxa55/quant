@@ -191,7 +191,8 @@ class _IBMSampler:
         return _IBMJob(self.result_error, self.pubs)
 
 
-def _fake_ibm(monkeypatch):
+def _fake_ibm(monkeypatch, tmp_path):
+    """A fake IBM target; successful runs are saved under tmp_path, never into the repository's runs/."""
     from types import SimpleNamespace
 
     import qiskit_ibm_runtime
@@ -204,12 +205,13 @@ def _fake_ibm(monkeypatch):
     target = object.__new__(B.IBMTarget)
     target.spec, target.backend = "ibm", SimpleNamespace(name="ibm_fake", num_qubits=127)
     monkeypatch.setattr(cli, "make_target", lambda spec, **kw: target)
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path / "runs"))
     return cli
 
 
 @pytest.mark.parametrize("stage", ["submit", "result"])
-def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
-    cli = _fake_ibm(monkeypatch)
+def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys, tmp_path):
+    cli = _fake_ibm(monkeypatch, tmp_path)
     monkeypatch.setattr(_IBMSampler, "submit_error", "connection reset by peer" if stage == "submit" else None)
 
     assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
@@ -230,24 +232,41 @@ def _requests_api_error(message, *code):
     return RequestsApiError(message, *code)
 
 
+def _submit_error(message, code=-1):
+    """What SamplerV2.run raises when the job POST fails: QiskitRuntimeService._run (0.52) re-raises the
+    RequestsApiError as IBMRuntimeError("Failed to run program: ...") from None, keeping it in __context__."""
+    from qiskit_ibm_runtime.api.exceptions import RequestsApiError
+    from qiskit_ibm_runtime.exceptions import IBMRuntimeError
+
+    try:
+        try:
+            raise RequestsApiError(message, code)
+        except RequestsApiError as ex:
+            raise IBMRuntimeError(f"Failed to run program: {ex}") from None
+    except IBMRuntimeError as wrapped:
+        return wrapped
+
+
 @pytest.mark.parametrize(("error", "maybe_created"), [
-    (lambda: _requests_api_error("HTTPSConnectionPool: Max retries exceeded", -1), True),
+    (lambda: _submit_error("('Connection aborted.', RemoteDisconnected('Remote end closed connection'))"), True),
+    (lambda: _submit_error("HTTPSConnectionPool: Max retries exceeded (Caused by ResponseError('too many 503 "
+                           "error responses'))"), True),
+    (lambda: _submit_error("429 Client Error: Too Many Requests", 429), False),
+    (lambda: _submit_error("400 Client Error: Bad Request", 400), False),
+    # a bare RequestsApiError comes from the GETs before the POST (usage, backend status): nothing was sent
+    (lambda: _requests_api_error("HTTPSConnectionPool: Max retries exceeded", -1), False),
     (lambda: ConnectionError("connection reset by peer"), True),
-    (lambda: _requests_api_error("400 Client Error: Bad Request", 400), False),
-    # the library raises a 503 without a status code: the server answered, nothing was created
-    (lambda: _requests_api_error("Unexpected response received from server. Please check if the service is in "
-                                 "maintenance mode https://docs.quantum.ibm.com/announcements/service-alerts"), False),
 ])
-def test_ibm_lost_submission_says_to_look_for_the_job_first(error, maybe_created, monkeypatch, capsys):
-    cli = _fake_ibm(monkeypatch)
+def test_ibm_lost_submission_says_to_look_for_the_job_first(error, maybe_created, monkeypatch, capsys, tmp_path):
+    cli = _fake_ibm(monkeypatch, tmp_path)
     monkeypatch.setattr(_IBMSampler, "submit_error", error())
 
     assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
     err = capsys.readouterr().err
     assert "error: IBM submission to ibm_fake:" in err
-    assert ("the job may have been created on IBM anyway" in err) is maybe_created
+    assert ("one or more jobs may have been created on IBM anyway" in err) is maybe_created
     if maybe_created:
-        assert "jobs(job_tags=['qlab'], limit=5)" in err and "--job-id <id>" in err
+        assert "ibm_service().jobs(job_tags=['qlab', 'bell'], limit=5)" in err and "--job-id <id>" in err
 
 
 def _pub(**registers):
@@ -265,10 +284,11 @@ def _bits(counts):
 @pytest.mark.parametrize(("pubs", "message"), [
     ([_pub()], "circuit 'bell' in IBM job d1ibmjob: AttributeError:"),
     ([_pub(meas=_bits({}))], "IBM job d1ibmjob returned no counts for circuit 'bell'"),
-    ([], "IBM job d1ibmjob has 0 results, experiment expects 1"),
+    ([], "IBM job d1ibmjob has 0 results, experiment expects 1 (is the job from this experiment?)"),
+    (None, "IBM job d1ibmjob returned no result"),
 ])
-def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys):
-    cli = _fake_ibm(monkeypatch)
+def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys, tmp_path):
+    cli = _fake_ibm(monkeypatch, tmp_path)
     monkeypatch.setattr(_IBMSampler, "result_error", None)
     monkeypatch.setattr(_IBMSampler, "pubs", pubs)
 
@@ -276,12 +296,12 @@ def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys)
     captured = capsys.readouterr()
     assert "submitted job d1ibmjob" in captured.out
     assert message in captured.err
-    if pubs:
+    if pubs != []:
         assert captured.err.strip().endswith("after a fix, --job-id d1ibmjob reads them without a new run")
 
 
-def test_ibm_readable_results_still_work(monkeypatch, capsys):
-    cli = _fake_ibm(monkeypatch)
+def test_ibm_readable_results_still_work(monkeypatch, capsys, tmp_path):
+    cli = _fake_ibm(monkeypatch, tmp_path)
     monkeypatch.setattr(_IBMSampler, "result_error", None)
     monkeypatch.setattr(_IBMSampler, "pubs", [_pub(meas=_bits({"00": 48, "11": 50, "01": 2}))])
 
@@ -289,16 +309,22 @@ def test_ibm_readable_results_still_work(monkeypatch, capsys):
     assert "P(00) + P(11) = 0.980" in capsys.readouterr().out
 
 
-def test_ibm_job_that_failed_on_ibm_says_run_again(monkeypatch, capsys):
-    from qiskit_ibm_runtime.exceptions import RuntimeJobFailureError
+@pytest.mark.parametrize(("name", "message", "hint"), [
+    ("RuntimeJobFailureError", "Unable to retrieve job result. Error", "the job ended on IBM without results: run again"),
+    ("RuntimeInvalidStateError", "Unable to retrieve result for job d1ibmjob. Job was cancelled.",
+     "the job was cancelled on IBM: run again"),
+    ("RuntimeJobMaxTimeoutError", "Unable to retrieve job result. Job exceeded max execution time",
+     "the job hit IBM's execution-time limit: a plain re-run hits it again; use fewer shots or circuits"),
+])
+def test_ibm_job_that_ended_on_ibm_says_what_to_do(name, message, hint, monkeypatch, capsys, tmp_path):
+    import qiskit_ibm_runtime.exceptions as E
 
-    cli = _fake_ibm(monkeypatch)
-    monkeypatch.setattr(_IBMSampler, "result_error", RuntimeJobFailureError("Unable to retrieve job result. Error"))
+    cli = _fake_ibm(monkeypatch, tmp_path)
+    monkeypatch.setattr(_IBMSampler, "result_error", getattr(E, name)(message))
 
     assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
     err = capsys.readouterr().err
-    assert err.strip().endswith("RuntimeJobFailureError: 'Unable to retrieve job result. Error'; "
-                                "the job ended on IBM without results: run again")
+    assert err.strip().endswith(f"{name}: '{message}'; {hint}")
     assert "--job-id" not in err
 
 
@@ -322,8 +348,8 @@ def test_transient_reads_the_ibm_status_code():
     assert not _transient(_requests_api_error("400 Bad Request", 400))
 
 
-def test_ibm_ctrl_c_while_waiting_names_the_job(monkeypatch, capsys):
-    cli = _fake_ibm(monkeypatch)
+def test_ibm_ctrl_c_while_waiting_names_the_job(monkeypatch, capsys, tmp_path):
+    cli = _fake_ibm(monkeypatch, tmp_path)
     monkeypatch.setattr(_IBMSampler, "result_error", "interrupt")
 
     assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 130
