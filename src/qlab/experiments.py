@@ -10,6 +10,7 @@ from qiskit import QuantumCircuit
 
 from qlab import circuits as C
 from qlab import fdnc as F
+from qlab import listen as L
 from qlab import phone as P
 from qlab import whisper as W
 from qlab.backends import Execution
@@ -269,6 +270,24 @@ def whisper(message: str | None = None, decoder: dict[int, float] | None = None)
     return Experiment("whisper", circuits, analyze_msg, shots=8192, memory=True, save_shots=True, transpile=transpile,
                       meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "bits": bits,
                             "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
+
+
+def listen_replay() -> Experiment:
+    """Quantum microphone, replay: the archive's Bell programs again (the same cQASM); does each play the same note?"""
+    circuits = L.replay_plan()
+
+    def analyze(ex: Execution) -> Report:
+        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
+        lines, metrics = L.analyze_replay(shots)
+        return Report("Quantum microphone, replay: does the same program play the same note?", lines, metrics)
+
+    return Experiment("listen-replay", circuits, analyze, shots=L.REPLAY_SHOTS, memory=True, save_shots=True,
+                      transpile=F.transpile_options(L.REPLAY_TRIPLE),
+                      meta={"circuits": [qc.name for qc in circuits], "triple": list(L.REPLAY_TRIPLE),
+                            "notes": {name: {str(b): k for b, k in bits.items()} for name, bits in L.NOTES.items()},
+                            "pads": list(L.PADS), "copies": L.REPLAY_COPIES,
+                            "counts_format": "as in fdnc: classical bit j of each program (bellp-direct: 0 = q4, "
+                                             "1 = q2; bellp-mediated: see fdnc)"})
 
 
 def whisper_controls() -> Experiment:
