@@ -33,6 +33,8 @@ class Setting:
     basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
     instance: int = -1  # >= 0: one of several instances of the same setting (twirled; copies in a twirl run)
     window_a: str = "IXYZ"  # twirled: the Paulis A may get in M's measurement window ("IZ": A waits there in |sa>)
+    # probe: the twirled instance "-iz" of the same k, preparation and number with A's window Pauli I -> X, Z -> Y, all
+    # other Paulis the same; A waits for each of M's measurements in |1 - sa>. Measures how B's error depends on A
 
     def __post_init__(self):
         if self.window_a not in WINDOWS_A or (self.window_a != "IXYZ" and self.variant != "twirled"):
@@ -48,13 +50,21 @@ class Setting:
         return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}{tail}"
 
     @property
+    def twirl_seed(self) -> str:
+        """Seed of the twirl Paulis: the circuit's name; a probe takes its twirled "-iz" sibling's."""
+        if self.variant == "probe":
+            return "fdnc-twirl:" + Setting("twirled", self.rounds, self.sa, self.sb, instance=self.instance,
+                                           window_a="IZ").name
+        return f"fdnc-twirl:{self.name}"
+
+    @property
     def mediated(self) -> bool:
-        return "mediated" in self.variant.split("-") or self.variant == "twirled"
+        return "mediated" in self.variant.split("-") or self.variant in ("twirled", "probe")
 
     @property
     def barrier_before_mid(self) -> bool:
         """A barrier between CX(M,B) and M's measurement keeps the target's last gate before M is read."""
-        return self.variant in ("bellp-mediated", "mediated-barrier", "twirled")
+        return self.variant in ("bellp-mediated", "mediated-barrier", "twirled", "probe")
 
     @property
     def mid_measured(self) -> bool:
@@ -116,15 +126,33 @@ TWIRL_MIN, COPIES_MIN = 8, 4  # instances per cell: the error of the mixture com
 
 
 def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[Sequence[int]] = SIGNS,
-               seed: int | None = 2026, window_a: str = "IXYZ") -> list[Setting]:
+               seed: int | None = 2026, window_a: str = "IXYZ", probe: int = 0,
+               probe_rounds: Iterable[int] = ()) -> list[Setting]:
     """A twirl run: the twirled witness (`twirl` random instances per k and preparation), identical untwirled copies
     of mediated-barrier and of spam (`copies` each) and the phase-robust Bell circuits, shuffled together so that
     drift between circuits hits every family alike.
 
     window_a="IZ": in M's measurement window A gets only I or Z, so A waits for that measurement in the state it was
-    prepared in, as in the untwirled copies; the window is then twirled on A by Z only (docs/kalai/run-7b-iz.md)."""
+    prepared in, as in the untwirled copies; the window is then twirled on A by Z only (docs/kalai/run-7b-iz.md).
+
+    probe > 0 (needs window_a="IZ"): for each k in probe_rounds and each preparation, probes of the twirled instances
+    0 .. probe-1: the same circuit with A's window Pauli I -> X, Z -> Y, so A waits for each of M's measurements in
+    |1 - sa>. A probe and its instance differ only there: the pair measures how B's error in M's window depends on A's
+    state (docs/kalai/run-7c.md). Without probes the plan is the same list, in the same order, as before."""
     if window_a not in WINDOWS_A:
         raise ValueError(f"A's window Paulis are one of {WINDOWS_A}, got {window_a!r}")
+    probe_rounds = sorted(set(probe_rounds))
+    if probe:
+        if window_a != "IZ":
+            raise ValueError("probes pair with twirled instances whose window gives A only I or Z: window_a='IZ'")
+        if not probe_rounds or not set(probe_rounds) <= set(rounds):
+            raise ValueError(f"probe rounds {probe_rounds} must be among the twirled rounds {sorted(set(rounds))}")
+        if any(sa for sa, _ in preps):
+            raise ValueError("probes need A=|0> preparations (e.g. 0+,0-): with A=|1> a probe and its instance swap")
+        if not 2 <= probe <= twirl:
+            raise ValueError(f"probes per k and preparation: from 2 to the number of twirled instances ({twirl})")
+    elif probe_rounds:
+        raise ValueError("probe rounds without probes")
     rounds = sorted(set(rounds))
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     if len(preps) < 2 or any(p not in SIGNS for p in preps):
@@ -140,6 +168,8 @@ def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[S
     out += [Setting("mediated-barrier", k, sa, sb, instance=t) for k in rounds for sa, sb in preps
             for t in range(copies)]
     out += [Setting("bellp-mediated", 1, basis=b) for b in BELL_PHASE_BASES]
+    if probe:
+        out += [Setting("probe", k, sa, sb, instance=t) for k in probe_rounds for sa, sb in preps for t in range(probe)]
     if seed is not None:
         random.Random(seed).shuffle(out)
     return out
@@ -194,7 +224,8 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
             o.append(("x", tgt))
         o.append(("h", tgt))
     o.append(("barrier", a, m, b))
-    rng = random.Random(f"fdnc-twirl:{s.name}") if s.variant == "twirled" else None
+    rng = random.Random(s.twirl_seed) if s.variant in ("twirled", "probe") else None
+    window_a = "XY" if s.variant == "probe" else s.window_a  # same draws as "IZ": I -> X, Z -> Y
     for i in range(s.rounds):
         if s.variant == "mid-only":
             o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
@@ -207,7 +238,7 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
                 pc, pt, pi = rng.choice("IXYZ"), rng.choice("IXYZ"), rng.choice("IXYZ")
                 o += [*_paulis({c: pc, t: pt, idle: pi}), ("barrier", a, m, b), ("cx", c, t), ("barrier", a, m, b),
                       *_paulis({**dict(zip((c, t), _image_through_cx(pc, pt))), idle: pi})]
-            pa, pb = rng.choice(s.window_a), rng.choice("IXYZ")  # M's measurement window: A and B idle
+            pa, pb = rng.choice(window_a), rng.choice("IXYZ")  # M's measurement window: A and B idle
             o += [*_paulis({a: pa, b: pb}), ("barrier", a, m, b), ("mid", m, i), ("joint", a, b), ("barrier", a, m, b),
                   *_paulis({a: pa, b: pb})]
         elif s.mediated:

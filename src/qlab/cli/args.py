@@ -122,6 +122,11 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--twirl-window-a", choices=F.WINDOWS_A, default="IXYZ",
                    help="--twirl: the Paulis A may get in M's measurement window; IZ keeps A in its prepared state "
                         "there, as in the untwirled copies (docs/kalai/run-7b-iz.md)")
+    f.add_argument("--probe", type=int, default=None, metavar="N",
+                   help="--twirl with --twirl-window-a IZ: probes of N twirled instances per k in --probe-rounds and "
+                        "preparation, A's window Pauli flipped (A waits for M's measurement in |1>): how B's error "
+                        "depends on A's state (docs/kalai/run-7c.md)")
+    f.add_argument("--probe-rounds", help="--probe: the k of the probes, e.g. 4")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

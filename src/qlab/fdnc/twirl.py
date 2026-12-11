@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
 from qlab.fdnc.checks import _phase_bell_check
 from qlab.fdnc.data import _prep_key
 from qlab.fdnc.fmt import _down, _sigma, _up
+from qlab.fdnc.probe import MOVE_MAX, pairs_of, probe_reading
 from qlab.fdnc.schemas import COPIES_MIN, TWIRL_MIN, Setting
 from qlab.fdnc.shape import SHAPE_MODELS
 from qlab.fdnc.stats import (
@@ -223,7 +224,7 @@ def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], trip
         have = sorted({(s.sa, s.sb) for s in settings if s.variant == v})
         if have != preps:
             raise ValueError(f"{v}: preparations {have} differ from the twirled ones {preps}")
-    extra = sorted({s.variant for s in settings} - {"spam", "twirled", "mediated-barrier", "bellp-mediated"})
+    extra = sorted({s.variant for s in settings} - {"spam", "twirled", "mediated-barrier", "bellp-mediated", "probe"})
     if extra:
         raise ValueError(f"a twirl run has no {', '.join(extra)} circuits")
     ks = sorted({s.rounds for s in settings if s.variant == "twirled"})
@@ -317,7 +318,10 @@ def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], trip
                          f"{d.slope:+.5f} per round, more than {DRIFT_RELEVANT} of twirled lam's error): such drift "
                          "enters the twirled mixture too")
 
-    sig, lam_hi, _ = _reading(tw)
+    verdict = tw
+    if any(s.variant == "probe" for s in settings):
+        verdict = _probe_lines(settings, bits, tw, lines, metrics, flags)
+    sig, lam_hi, _ = _reading(verdict)
     metrics.update(lam_sigma=sig, lam_upper95=lam_hi)
     if not math.isfinite(sig):
         flags.append("twirled: no finite sigma (lam or its error is not a number, or the error is 0)")
@@ -326,12 +330,14 @@ def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], trip
     if flags:
         lines += ["NO VERDICT: " + f for f in flags]
     elif sig >= 5:
-        lines.append(f"EXCESS: joint part on a pair that never interacted, after twirling, lam = {tw.lam:.4f} "
+        lines.append(f"EXCESS: joint part on a pair that never interacted, after twirling"
+                     f"{', corrected for dp' if verdict is not tw else ''}, lam = {verdict.lam:.4f} "
                      f"({_sigma(sig)} sigma). Before any claim: rerun, other triples, another backend.")
     elif sig >= 3:
         lines.append(f"HINT ({_sigma(sig)} sigma), not a result: replicate before reading anything into it.")
     else:
-        lines.append(f"Not detected ({_sigma(sig, '+')} sigma): lam(twirled) < {_up(lam_hi, 4)} per round "
+        what = "lam(twirled) - G dp" if verdict is not tw else "lam(twirled)"
+        lines.append(f"Not detected ({_sigma(sig, '+')} sigma): {what} < {_up(lam_hi, 4)} per round "
                      "(95% one-sided).")
 
     if copies is not None:
@@ -368,3 +374,51 @@ def _analyze_twirl(settings: Sequence[Setting], bits: Sequence[np.ndarray], trip
                                                  "chi2": chi2, "dof": dof, "p": p}
     metrics.update(flags=flags, copies_notes=notes, copies_no_fit=no_fit)
     return Result(lines, metrics)
+
+
+def _probe_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], tw: Mixture, lines: list[str],
+                 metrics: dict, flags: list[str]) -> Mixture:
+    """A run with probes (docs/kalai/run-7c.md): B's error as a function of A's state in M's window, dp, from the
+    probe pairs; the chain of A's flips; how far dp moves lam (G dp). The verdict then reads lam - G dp, with the
+    errors of both. Returns the mixture the verdict reads."""
+    if any(s.sa for s in settings if s.variant in ("probe", "twirled")):
+        raise ValueError("probes are read for A=|0> preparations only: with A=|1> the probe and its instance swap")
+    zx = [tuple(float(v.mean()) for v in _zx(s, arr, "B")) if s.variant in ("probe", "twirled") else (math.nan,) * 2
+          for s, arr in zip(settings, bits, strict=True)]
+    z_inst: dict[int, tuple[float, float]] = {}
+    for k in sorted(tw.y):
+        zs = [zx[i][0] for i, s in enumerate(settings) if s.variant == "twirled" and s.rounds == k]
+        if len(zs) >= 2:
+            z_inst[k] = (float(np.mean(zs)), float(np.std(zs, ddof=1) / math.sqrt(len(zs))))
+    z0 = float(np.mean([_zx(s, arr, "B")[0].mean() for s, arr in zip(settings, bits, strict=True)
+                        if s.variant == "spam"]))
+    pos = sorted(k for k in tw.y if k >= 1)
+    try:
+        pr = probe_reading(pairs_of(settings, zx), z_inst, z0, _slope_coeffs(pos, tw.shot_se), tw.y, tw.fit.slope)
+    except ValueError as exc:
+        flags.append(f"B's dependence on A's state is not measured: {exc}")
+        return tw
+    move, move_se = pr.gain * pr.dp, pr.gain * pr.dp_se
+    lam_se = math.hypot(tw.lam_se, move_se)
+    dof = satterthwaite(((tw.lam_se ** 2, tw.dof), (move_se ** 2, pr.dp_dof)))
+    corrected = replace(tw, name="twirled, corrected for dp", lam=tw.lam - move, lam_se=lam_se, dof=dof)
+    lines.append("B's error and A's state in M's window (probes: A's window Pauli flipped, A waits there in |1>):")
+    lines.append("    ln<x_B> probe minus its instance: " + "  ".join(
+        f"k={k}: {m:+.4f} +- {e:.4f} ({pr.pairs[k]} pairs)" for k, (m, e) in sorted(pr.dlnx.items())))
+    lines.append(f"    A's flips (chain fitted to <z_A> of instances and probes): q = {pr.q:.4f} per round, decay in "
+                 f"M's window g = {pr.g:.3f}, chi2 {pr.chi2:.1f} / {pr.chi2_dof}; the probe's A waits in |1> in "
+                 + ", ".join(f"{d:.2f}" for _, d in sorted(pr.windows.items())) + " more windows")
+    lines.append(f"    dp = {pr.dp:+.5f} +- {t_quantile(0.025, pr.dp_dof) * pr.dp_se:.5f} (95%, {pr.dp_dof:.0f} dof); "
+                 f"it moves lam by G dp = {move:+.5f} (G = {pr.gain:.3f}; lam's error {tw.lam_se:.5f})")
+    lines.append(f"    lam corrected for dp = {corrected.lam:+.4f} +- {t_quantile(0.025, dof) * lam_se:.4f} (95%, "
+                 f"{dof:.0f} dof): the verdict reads this")
+    metrics["probe"] = {"pairs": pr.pairs, "dlnx": pr.dlnx, "q": pr.q, "g": pr.g, "chi2": pr.chi2,
+                        "chi2_dof": pr.chi2_dof, "windows": pr.windows, "dp": pr.dp, "dp_se": pr.dp_se,
+                        "dp_dof": pr.dp_dof, "gain": pr.gain, "move": move, "lam_corrected": corrected.lam,
+                        "lam_corrected_se": lam_se, "lam_corrected_dof": dof}
+    if not (math.isfinite(move) and math.isfinite(lam_se)):
+        flags.append("B's dependence on A's state: dp or its effect on lam is not a number")
+    elif abs(move) > MOVE_MAX * tw.lam_se:
+        flags.append(f"B's error depends on A's state enough to move lam by {move:+.5f}, more than {MOVE_MAX:g} of "
+                     "its errors: the correction rests on the chain model")
+    return corrected
