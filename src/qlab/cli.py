@@ -56,8 +56,21 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "whisper":
-            if args.decoder and not args.message:
-                raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
+            if sum(map(bool, (args.message, args.controls, args.beacon, args.pair))) > 1:
+                raise ValueError("--message, --controls, --pair and --beacon are runs of their own: give one of them")
+            if args.decoder and not (args.message or args.beacon):
+                raise ValueError("--decoder goes with --message or --beacon; without them whisper runs the calibration")
+            if bool(args.at) != bool(args.beacon):
+                raise ValueError("--beacon needs --at (the time it carries, e.g. 2026-12-11T02:00:00Z) and --at needs "
+                                 "--beacon")
+            if args.controls:
+                return X.whisper_controls()
+            if args.pair:
+                return X.whisper_pair()
+            if args.beacon:
+                if not args.decoder:
+                    raise ValueError("--beacon needs --decoder (near vs none, from the calibration)")
+                return X.whisper_beacon(args.beacon, _utc_seconds(args.at), _decoder(args.decoder))
             return X.whisper(args.message, _decoder(args.decoder) if args.decoder else None)
         case "fdnc":
             if args.copies is not None and not args.twirl:
@@ -199,7 +212,7 @@ def cmd_experiment(args) -> int:
                     return 3
             else:
                 ex = target.run(exp.circuits, shots, memory=exp.memory, tags=[exp.name, *exp.tags],
-                                on_submit=on_submit, transpile_options=exp.transpile)
+                                on_submit=on_submit, transpile_options=exp.transpile, max_batch=exp.max_batch)
     except (TargetError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -268,7 +281,8 @@ def _resume_qi(args, exp: X.Experiment, target, shots: int, on_submit) -> Execut
     is_hw = target.is_hardware
     if missing:
         new = target.run(missing, shots, memory=exp.memory, tags=[exp.name, *exp.tags], on_submit=on_submit,
-                         transpile_options=exp.transpile, earlier_batches=job_ids)
+                         transpile_options=exp.transpile, earlier_batches=job_ids,
+                         max_batch=exp.max_batch)
         found.update({qc.name: r for qc, r in zip(missing, new.results, strict=True)})
         job_ids += new.job_ids
     shot_counts = {r.shots for r in found.values()}
@@ -304,6 +318,17 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     return 0
 
 
+def _utc_seconds(text: str) -> int:
+    from datetime import datetime, timezone
+
+    t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"--at {text!r} needs a time zone, e.g. 2026-12-11T02:00:00Z")
+    if t.microsecond:
+        raise ValueError("--at is whole seconds")
+    return int(t.astimezone(timezone.utc).timestamp())
+
+
 def _decoder(text: str) -> dict[int, float]:
     """'1:120.5,6:-31' -> {1: 120.5, 6: -31.0}: decoder angle in degrees per receiver qubit."""
     out = {}
@@ -321,7 +346,8 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     try:
         data = json.loads(path.read_text())
         meta = data.get("meta", {})
-        if data.get("experiment") not in ("whisper", "whisper-cal") or "whisper" not in meta:
+        if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls", "whisper-pair",
+                                           *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS)) or "whisper" not in meta):
             raise ValueError(f"{path.name} is not a whisper run")
         if len(data["counts"]) != len(meta.get("circuits", [])):
             raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(meta.get('circuits', []))} circuits")
@@ -333,6 +359,27 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
     if data["experiment"] == "whisper-cal":
         lines, _ = W.analyze_calibration(data["counts"])
+    elif data["experiment"] == "whisper-controls":
+        if meta.get("circuits") != [qc.name for qc in W.controls_plan()]:
+            print(f"error: {path.name} was built with other circuits or another order than this code", file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_controls(data["counts"])
+    elif data["experiment"] == "whisper-pair":
+        read = {kind: {f"q{r}": a for r, a in angles.items()} for kind, angles in W.PAIR_SETS.items()}
+        if meta.get("circuits") != [qc.name for qc in W.pair_plan()] or meta.get("read_deg") != read:
+            print(f"error: {path.name} was built with other circuits, order or angles than this code", file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_pair(data["counts"])
+        if data.get("is_hardware") and len(data.get("job_ids", [])) != W.PAIR_BATCHES:
+            lines.append(f"warning: {len(data.get('job_ids', []))} batches instead of {W.PAIR_BATCHES}: the ABBA groups "
+                         "may be split between batches; the verdicts are unclear until the grouping is checked")
+    elif data["experiment"].startswith("whisper-beacon-"):
+        b = meta["beacon"]
+        plan = [qc.name for qc in W.beacon_plan(b["kind"], b["time"], W.BEACON_DECODER)]
+        if b.get("order") != list(W.BEACON_ORDER) or meta.get("circuits") != plan:
+            print(f"error: {path.name} was built with another bit order or other circuits than this code", file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_beacon(data["counts"], b["time"], b["kind"])
     else:
         shots = None
         if data.get("shots") and all("bits_b64" in s for s in data["shots"]):
@@ -496,6 +543,14 @@ def parser() -> argparse.ArgumentParser:
                              "the calibration)")
     wh.add_argument("--message", help="ASCII text to send, one circuit per bit; needs --decoder")
     wh.add_argument("--decoder", help="decoder angle per receiver from the calibration, e.g. 1:120.5,6:-31")
+    wh.add_argument("--controls", action="store_true",
+                    help="step 3: the chip's hearing map, a whisper to the past, a whisper through entanglement")
+    wh.add_argument("--pair", action="store_true",
+                    help="step 3b: does measuring q3 leave q6 elsewhere than measuring q5 does (160 circuits, batches of 4)")
+    wh.add_argument("--beacon", choices=W.BEACON_KINDS,
+                    help="step 4: listen before the time --at, send that time at that time, listen after; "
+                         "needs --at and --decoder (near vs none)")
+    wh.add_argument("--at", help="the beacon's time, UTC, e.g. 2026-12-11T02:00:00Z")
     wh.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     f = sub.add_parser("fdnc", parents=[common],
                        help="Kalai's conjecture: joint noise on a pair entangled only through a mediator")

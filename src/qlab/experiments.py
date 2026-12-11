@@ -38,6 +38,7 @@ class Experiment:
     transpile: dict = field(default_factory=dict)  # e.g. pinned physical qubits
     save_shots: bool = False  # keep every shot in runs/*.json (open data), not only the counts
     meta: dict = field(default_factory=dict)
+    max_batch: int | None = None  # at most this many circuits per batch
 
 
 def _top(counts: dict[str, int], k: int = 8) -> list[str]:
@@ -268,3 +269,81 @@ def whisper(message: str | None = None, decoder: dict[int, float] | None = None)
     return Experiment("whisper", circuits, analyze_msg, shots=8192, memory=True, save_shots=True, transpile=transpile,
                       meta={"whisper": layout, "circuits": [qc.name for qc in circuits], "bits": bits,
                             "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
+
+
+def whisper_controls() -> Experiment:
+    """Step 3 of whisper: the hearing map of the chip, a whisper to the past, a whisper through entanglement."""
+    circuits = W.controls_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_controls([r.counts for r in ex.results])
+        return Report("Whisper, step 3: who hears whom, and what must not get through", lines, metrics)
+
+    return Experiment("whisper-controls", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      max_batch=W.CONTROLS_BATCH,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(len(W.ALL))),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR,
+                                        "bell": [W.NEAR, W.BELL_HELPER, W.BELL_FAR_END]},
+                            "circuits": [qc.name for qc in circuits],
+                            "counts_format": "past (first 8, ABBA per basis): bit 0 = q3 (measured last), bits 1, 2 = "
+                                             "q1, q6; map (next 22, reference, q0..q8, reference): bit q = qubit q, bit 9 = the "
+                                             "measured qubit's mid-circuit outcome; bell (last 6): bit 0 = sender, "
+                                             "bit 1 = q0, bit 2 = q1"})
+
+
+def whisper_pair() -> Experiment:
+    """Step 3b of whisper: does measuring q3 leave q6 elsewhere than measuring q5 does (HELLO's open -3.8 sigma)?"""
+    circuits = W.pair_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_pair([r.counts for r in ex.results])
+        if ex.is_hardware and len(ex.job_ids) != W.PAIR_BATCHES:
+            lines.append(f"warning: {len(ex.job_ids)} batches instead of {W.PAIR_BATCHES}: the ABBA groups may be "
+                         "split between batches; the verdicts are unclear until the grouping is checked")
+            metrics["batch_warning"] = len(ex.job_ids)
+        return Report("Whisper, step 3b: q6 and its neighbour", lines, metrics)
+
+    return Experiment("whisper-pair", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      max_batch=4,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},
+                            "circuits": [qc.name for qc in circuits],
+                            "read_deg": {kind: {f"q{r}": a for r, a in angles.items()}
+                                         for kind, angles in W.PAIR_SETS.items()},
+                            "counts_format": "classical bit 0 = the sender's mid-circuit outcome (q3 or q5, see the "
+                                             "circuit name), bits 1, 2 = receivers q1, q6"})
+
+
+def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
+    """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
+    import time as _time
+
+    now = _time.time() if now is None else now
+    if at != W.BEACON_T or decoder != W.BEACON_DECODER:
+        raise ValueError(f"step 4's plan fixes the time {W.utc(W.BEACON_T)} and the decoder "
+                         + ",".join(f"{r}:{a:g}" for r, a in W.BEACON_DECODER.items()) + "; a new time needs a new plan")
+    if kind == "before" and now >= at - W.BEACON_MARGIN_S:
+        raise ValueError(f"listening before the beacon must start at least {W.BEACON_MARGIN_S // 60} minutes before "
+                         f"{W.utc(at)}; it is too late")
+    if kind in ("send", "after") and now < at:
+        raise ValueError(f"the beacon carries {W.utc(at)}: '{kind}' runs at that time or later, not before")
+    if set(decoder) != set(W.RECEIVERS):
+        raise ValueError("the beacon needs the decoder angle of every receiver, from the calibration (near vs none)")
+    circuits = W.beacon_plan(kind, at, decoder)
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_beacon([r.counts for r in ex.results], at, kind)
+        return Report("Whisper, step 4: a beacon with the time", lines, metrics)
+
+    return Experiment(f"whisper-beacon-{kind}", circuits, analyze, shots=8192, memory=True, save_shots=True,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS), "near": W.NEAR, "far": W.FAR},
+                            "beacon": {"kind": kind, "time": at, "utc": W.utc(at), "order": list(W.BEACON_ORDER),
+                                       "bits": W.time_bits(at)},
+                            "circuits": [qc.name for qc in circuits],
+                            "decoder_deg": {f"q{r}": a for r, a in decoder.items()},
+                            "counts_format": "classical bit 0 = q3's mid-circuit outcome (send, bit 1 only), bits 1, 2 "
+                                             "= receivers q1, q6"})
