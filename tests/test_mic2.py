@@ -199,3 +199,28 @@ def test_from_run_refuses_a_run_recorded_with_other_rules(tmp_path, capsys):
                                "counts": [{} for _ in shots], "meta": meta, "shots": [F.pack(s) for s in shots]}))
     assert main(["listen", "--rng", "--from-run", str(run)]) == 2
     assert "other rules" in capsys.readouterr().err
+
+
+def test_record_2_on_tuna9_gives_the_doc_numbers():
+    """The committed runs of record 2 (docs/noise/microphone-2.md, «Результат»): a code change must not move these."""
+    from pathlib import Path
+
+    runs = Path(__file__).resolve().parents[1] / "runs"
+    rng = json.loads((runs / "20261211-141955-listen-rng-qi_Tuna-9.json").read_text())
+    _, m = M.analyze_rng([F.unpack(s) for s in rng["shots"]])
+    h, w = m["rng-h"], m["rng-wait"]
+    assert sum(p < 0.5 and abs(z) >= M.BIAS_Z for p, z in zip(h["share"], h["z"], strict=True)) == 7
+    assert {k: v["verdict"] for k, v in h["parts"].items()} == {"q3 tones": "FOUND", "q8 tones": "FOUND",
+                                                                "q1 tones": "SOMETIMES"}
+    assert not h["raw_key"] and not w["raw_key"]
+    for g in (h, w):
+        assert g["vn"]["verdict"].startswith("STRUCTURE LEFT") and g["vn"]["worst_pair"][:2] == [2, 4]
+        assert not g["vn"]["parts"]
+    assert m["compare"]["verdict"] == "MORE" and (m["compare"]["rng-wait"], m["compare"]["rng-h"]) == (18, 3)
+    assert all(w["parts"][f"q{j} memory"]["verdict"] == "FOUND" for j in (2, 4, 5, 8))
+    rep = json.loads((runs / "20261211-143529-listen-repeat-qi_Tuna-9.json").read_text())
+    _, m = M.analyze_repeat([F.unpack(s) for s in rep["shots"]])
+    assert {r["verdict"] for r in m["repeats"].values()} == {"CONFIRMED"}
+    notes = m["notes"]
+    assert (notes["kind"], notes["base"], notes["mismatch"], notes["step"]) == ("linear", 52103, 1, 11594)
+    assert [notes[f"{M.NOTE_BASE}-wait{w}"]["bin"] for w in M.WAITS] == [63697, 55782, 44188]
