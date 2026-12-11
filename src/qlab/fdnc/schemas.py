@@ -1,0 +1,247 @@
+"""The circuits: variants, settings, the plan of a run, the mediated CNOT rounds and the twirl."""
+
+from __future__ import annotations
+
+import itertools
+import random
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+VARIANTS = ("mediated", "direct")  # witness variants of a default run
+WITNESSES = (*VARIANTS, "mediated-barrier", "mid-only", "twirled")  # every witness variant
+SIGNS = tuple(itertools.product((0, 1), repeat=2))
+BELL_PHASE_BASES = ("ZZ", "XX", "YY", "XY", "YX")
+MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
+
+
+# Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
+#           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
+#           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
+#           ("pauli", q, "X" | "Y" | "Z") a twirl Pauli
+Op = tuple
+
+
+@dataclass(frozen=True)
+class Setting:
+    variant: str  # one of WITNESSES | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
+    rounds: int
+    sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
+    sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
+    basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
+    instance: int = -1  # >= 0: one of several instances of the same setting (twirled; copies in a twirl run)
+
+    @property
+    def name(self) -> str:
+        if self.variant.startswith("bell"):
+            return f"fdnc-{self.variant}-{self.basis}"
+        tail = f"-t{self.instance}" if self.instance >= 0 else ""
+        return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}{tail}"
+
+    @property
+    def mediated(self) -> bool:
+        return "mediated" in self.variant.split("-") or self.variant == "twirled"
+
+    @property
+    def barrier_before_mid(self) -> bool:
+        """A barrier between CX(M,B) and M's measurement keeps the target's last gate before M is read."""
+        return self.variant in ("bellp-mediated", "mediated-barrier", "twirled")
+
+    @property
+    def mid_measured(self) -> bool:
+        """M is measured every round and the target is B: the mediated witnesses and mid-only."""
+        return self.mediated or self.variant == "mid-only"
+
+    @property
+    def n_mid(self) -> int:
+        return self.rounds if self.mid_measured else 0
+
+    @property
+    def n_clbits(self) -> int:
+        return 3 if self.variant == "spam" else self.n_mid + 2
+
+
+def plan(rounds: Iterable[int] = (1, 2, 4), variants: Iterable[str] = VARIANTS, bell: bool = True,
+         seed: int | None = 2026, preps: Iterable[Sequence[int]] = SIGNS, phase_bell: bool = False) -> list[Setting]:
+    """All settings; shuffled (seeded) so that run order does not correlate with k or the variant.
+
+    preps: (sa, sb) preparations of the witness and the no-gate diagnostic (default all four).
+    phase_bell: entanglement check in five bases (bellp-*) instead of ZZ and XX (bell-*).
+    variants: witness variants (WITNESSES); the Bell circuits of a pair (mediated or direct) are added once, after
+    the first variant on that pair, so the default plan keeps the order (and shuffle) of earlier runs.
+    """
+    rounds, variants = sorted(set(rounds)), list(dict.fromkeys(variants))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))  # order must not change the shuffle
+    if len(preps) < 2 or any(p not in SIGNS for p in preps):
+        raise ValueError(f"need at least two distinct preparations among 0+,0-,1+,1-, got {preps}")
+    if len(rounds) < 2 or min(rounds) < 1:
+        raise ValueError("need at least two round counts >= 1, e.g. 1,2 (the per-round weight is a slope; "
+                         "k = 0 is a diagnostic and always included)")
+    bad = [v for v in variants if v not in WITNESSES or v == "twirled"]
+    if bad or not variants:
+        raise ValueError(f"variants must be among {tuple(w for w in WITNESSES if w != 'twirled')}, got "
+                         f"{bad or variants} (a twirled run is planned by plan_twirl, --twirl)")
+    if "mediated-barrier" in variants and bell and not phase_bell:
+        raise ValueError("mediated-barrier needs phase_bell: only the phase-robust Bell circuits have its barrier")
+    if "mid-only" in variants and "mediated-barrier" not in variants:
+        raise ValueError("mid-only is compared with mediated-barrier (the same barriers): run it next to it")
+    if "mid-only" in variants and any(sa for sa, _ in preps):
+        raise ValueError("mid-only needs A=|0> preparations (e.g. 0+,0-): with A=|1> the CX are not idle")
+    out = [Setting("spam", 0, sa, sb) for sa, sb in preps]
+    paired: set[str] = set()
+    for v in variants:
+        out += [Setting(v, k, sa, sb) for k in rounds for sa, sb in preps]
+        if v == "mid-only":
+            continue  # no gate: nothing to entangle
+        pair = "mediated" if Setting(v, 1).mediated else "direct"
+        if bell and pair not in paired:
+            paired.add(pair)
+            kind, bases = ("bellp", BELL_PHASE_BASES) if phase_bell else ("bell", ("ZZ", "XX"))
+            out += [Setting(f"{kind}-{pair}", 1, basis=b) for b in bases]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
+TWIRL_MIN, COPIES_MIN = 8, 4  # instances per cell: the error of the mixture comes from their spread (jackknife)
+
+
+def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[Sequence[int]] = SIGNS,
+               seed: int | None = 2026) -> list[Setting]:
+    """A twirl run: the twirled witness (`twirl` random instances per k and preparation), identical untwirled copies
+    of mediated-barrier and of spam (`copies` each) and the phase-robust Bell circuits, shuffled together so that
+    drift between circuits hits every family alike."""
+    rounds = sorted(set(rounds))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    if len(preps) < 2 or any(p not in SIGNS for p in preps):
+        raise ValueError(f"need at least two distinct preparations among 0+,0-,1+,1-, got {preps}")
+    if len(rounds) < 2 or min(rounds) < 1:
+        raise ValueError("need at least two round counts >= 1, e.g. 1,2")
+    if twirl < TWIRL_MIN or copies < COPIES_MIN:
+        raise ValueError(f"need at least {TWIRL_MIN} twirl instances and {COPIES_MIN} copies per cell: the error "
+                         "of the mixture is estimated from their spread")
+    out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
+    out += [Setting("twirled", k, sa, sb, instance=t) for k in rounds for sa, sb in preps for t in range(twirl)]
+    out += [Setting("mediated-barrier", k, sa, sb, instance=t) for k in rounds for sa, sb in preps
+            for t in range(copies)]
+    out += [Setting("bellp-mediated", 1, basis=b) for b in BELL_PHASE_BASES]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
+def _image_through_cx(pc: str, pt: str) -> tuple[str, str]:
+    """Paulis (q_c, q_t) with CX (p_c x p_t) = (q_c x q_t) CX up to a phase."""
+    bits = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
+    name = {v: k for k, v in bits.items()}
+    (xc, zc), (xt, zt) = bits[pc], bits[pt]
+    return name[(xc, zc ^ zt)], name[(xt ^ xc, zt)]
+
+
+def _paulis(on: dict[int, str]) -> list[Op]:
+    return [("pauli", q, p) for q, p in on.items() if p != "I"]
+
+
+def check_triple(triple: Sequence[int], edges: Iterable[Sequence[int]] | None = None) -> tuple[int, int, int]:
+    """A-M and M-B must be coupled, A-B must not be (else 'mediated' is just a direct gate)."""
+    if len(triple) != 3 or len(set(triple)) != 3 or min(triple) < 0:
+        raise ValueError(f"need three distinct qubits A,M,B, got {tuple(triple)}")
+    a, m, b = (int(q) for q in triple)
+    if edges is not None:
+        es = {frozenset(e) for e in edges}
+        if frozenset((a, m)) not in es or frozenset((m, b)) not in es:
+            raise ValueError(f"A-M ({a}-{m}) and M-B ({m}-{b}) must be coupled on this device")
+        if frozenset((a, b)) in es:
+            raise ValueError(f"A-B ({a}-{b}) are coupled directly; pick a triple where they are not")
+    return a, m, b
+
+
+def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
+    a, m, b = triple
+    o: list[Op] = []
+    if s.variant == "spam":
+        if s.sa:
+            o.append(("x", a))
+        for q in (m, b):
+            if s.sb:
+                o.append(("x", q))
+            o.append(("h", q))
+        o.append(("barrier", a, m, b))
+        return o + [("mz", a, 0), ("mx", m, 1), ("mx", b, 2)]
+
+    tgt = b if s.mid_measured else m
+    if s.variant.startswith("bell"):
+        o.append(("h", a))
+    else:
+        if s.sa:
+            o.append(("x", a))
+        if s.sb:
+            o.append(("x", tgt))
+        o.append(("h", tgt))
+    o.append(("barrier", a, m, b))
+    rng = random.Random(f"fdnc-twirl:{s.name}") if s.variant == "twirled" else None
+    for i in range(s.rounds):
+        if s.variant == "mid-only":
+            o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
+        elif rng is not None:
+            # Every cycle is twirled on all three qubits: random Paulis before it, their images through it after.
+            # The idle qubit gets the same Pauli twice. Barriers on both sides of the CX keep the transpiler from
+            # cancelling that pair and the server from running the idle qubit's first Pauli late, after the CX
+            # (QI runs an independent single-qubit gate as late as the next barrier allows).
+            for (c, t), idle in (((a, m), b), ((m, b), a)):
+                pc, pt, pi = rng.choice("IXYZ"), rng.choice("IXYZ"), rng.choice("IXYZ")
+                o += [*_paulis({c: pc, t: pt, idle: pi}), ("barrier", a, m, b), ("cx", c, t), ("barrier", a, m, b),
+                      *_paulis({**dict(zip((c, t), _image_through_cx(pc, pt))), idle: pi})]
+            pa, pb = rng.choice("IXYZ"), rng.choice("IXYZ")  # M's measurement window: A and B idle
+            o += [*_paulis({a: pa, b: pb}), ("barrier", a, m, b), ("mid", m, i), ("joint", a, b), ("barrier", a, m, b),
+                  *_paulis({a: pa, b: pb})]
+        elif s.mediated:
+            o += [("cx", a, m), ("cx", m, b)]
+            if s.barrier_before_mid:
+                # the target's last H runs before M is measured: the pair then only picks up a phase
+                o.append(("barrier", a, m, b))
+            o += [("mid", m, i), ("joint", a, b)]
+        else:
+            o += [("cx", a, m), ("joint", a, m)]
+        # Barriers keep the transpiler from deleting gates that are logically idle on these inputs
+        # (e.g. a CZ right before Z measurements): we want their physical noise, not their logic.
+        o.append(("barrier", a, m, b))
+    n = s.n_mid
+    if s.basis:
+        return o + [(MEASURE[s.basis[0]], a, n), (MEASURE[s.basis[1]], tgt, n + 1)]
+    return o + [("mz", a, n), ("mx", tgt, n + 1)]
+
+
+def circuit(s: Setting, triple: Sequence[int]):
+    """Qiskit circuit on physical qubits 0..max(triple); one classical register (QI numbers bits per register)."""
+    from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
+
+    qc = QuantumCircuit(QuantumRegister(max(triple) + 1, "q"), ClassicalRegister(s.n_clbits, "c"), name=s.name)
+    for op in build_ops(s, triple):
+        kind, args = op[0], op[1:]
+        if kind == "x":
+            qc.x(args[0])
+        elif kind == "h":
+            qc.h(args[0])
+        elif kind == "cx":
+            qc.cx(args[0], args[1])
+        elif kind in ("mid", "mx"):
+            qc.h(args[0])
+            qc.measure(args[0], args[1])
+        elif kind == "my":
+            qc.sdg(args[0])
+            qc.h(args[0])
+            qc.measure(args[0], args[1])
+        elif kind == "mz":
+            qc.measure(args[0], args[1])
+        elif kind == "barrier":
+            qc.barrier(*args)
+        elif kind == "pauli":
+            getattr(qc, args[1].lower())(args[0])
+        elif kind != "joint":
+            raise ValueError(f"unknown op {op}")
+    return qc
+
+
+def transpile_options(triple: Sequence[int]) -> dict:
+    """Pin A, M, B to the requested physical qubits; fail instead of routing through other qubits."""
+    return {"optimization_level": 1, "initial_layout": list(range(max(triple) + 1)), "routing_method": "none"}

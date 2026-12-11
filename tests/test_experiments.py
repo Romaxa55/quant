@@ -199,12 +199,13 @@ def _fake_ibm(monkeypatch, tmp_path):
 
     from qlab import backends as B
     from qlab import cli
+    from qlab.cli import run as cli_run  # make_target is looked up in this module
 
     monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
     monkeypatch.setattr(qiskit_ibm_runtime, "SamplerV2", _IBMSampler)
     target = object.__new__(B.IBMTarget)
     target.spec, target.backend = "ibm", SimpleNamespace(name="ibm_fake", num_qubits=127)
-    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: target)
+    monkeypatch.setattr(cli_run, "make_target", lambda spec, **kw: target)
     monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path / "runs"))
     return cli
 
