@@ -10,6 +10,7 @@ from qiskit import QuantumCircuit
 
 from qlab import circuits as C
 from qlab import fdnc as F
+from qlab import ladder as LD
 from qlab import listen as L
 from qlab import mic2 as M
 from qlab import phone as P
@@ -152,7 +153,7 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
         )
         source = "quantum hardware" if ex.is_hardware else "simulator (pseudo-random, for testing only)"
         lines = [
-            f"Raw P(1) per qubit: " + ", ".join(f"q{q}={b:.3f}" for q, b in enumerate(bias)),
+            "Raw P(1) per qubit: " + ", ".join(f"q{q}={b:.3f}" for q, b in enumerate(bias)),
             f"After von Neumann debiasing: {len(out)} bits -> {len(data)} bytes",
             f"Source: {source}",
             f"Random bytes (hex): {data.hex()}",
@@ -239,6 +240,26 @@ def phone(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Expe
         transpile={"optimization_level": 1, "initial_layout": list(range(max(layout) + 1)), "routing_method": "none"},
         meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],
               "counts_format": "classical bit i = Q,R,F,A,M,P for i = 0..5; bit 6 = Q's mid-circuit outcome"},
+    )
+
+
+def ladder(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Experiment:
+    """Coherence ladder for the phone: where does the six-qubit coherence go? (docs/everett-ladder.md)"""
+    P.check_layout(layout, None)
+    circuits = LD.plan(layout, j)
+
+    def analyze(ex: Execution) -> Report:
+        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
+        _, lines, metrics = LD.analyze_counts([r.counts for r in ex.results], j, shots)
+        return Report("Coherence ladder for the Everett phone: where does the six-qubit coherence go?", lines, metrics)
+
+    return Experiment(
+        "ladder", circuits, analyze, shots=LD.SHOTS, memory=True, save_shots=True,
+        tags=["layout=" + ",".join(map(str, layout))],
+        transpile={"optimization_level": 1, "initial_layout": list(range(max(layout) + 1)), "routing_method": "none"},
+        meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],
+              "rules": LD.rules(),
+              "counts_format": "classical bit i = Q,R,F,A,M,P,E for i = 0..6 (E read in Z at the end)"},
     )
 
 
