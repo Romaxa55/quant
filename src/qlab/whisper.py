@@ -910,10 +910,14 @@ IDLE_SHOTS = 8192
 IDLE_ALIAS_KHZ = 1250.0  # 1 / 800 ns
 IDLE_RULES = {
     "step_max_deg": 120.0,  # neighbouring pauses (100 ns apart) may differ by at most this: the unwrap is safe
-    "resid_max_deg": 10.0,  # the turns lie on a line within this (RMS): the pause grows in steps of 100 ns
+    "resid_max_deg": 10.0,  # the turns lie on a line within this (RMS): catches coarse rounding of the pauses
     "se_max_khz": 50.0,  # the fitted frequency's error
+    "step5_max_deg": 30.0,  # the 800 ns turn lies this close to step 5's: the alias numbers mean the same frequencies
     "alias_tol_khz": 150.0,  # the fit names an alias of the 800 ns turn if it lies this close to it
 }
+IDLE_LONGEST = max(IDLE_CYCLES)  # 40 cycles, 800 ns: the alias grid comes from this pause
+IDLE_STEP5_800 = {1: 136.7, 6: -43.9}  # step 5, none -> wait(40), QI 996800-996867
+IDLE_STEP5_PHI0 = {1: -6.6, 6: -1.8}  # step 5: -(w80 - 2w), the line's intercept if the pauses add a constant
 STEP5_K = {1: (136.6, -23.5, -53.4), 6: (-35.2, -73.5, -154.7)}  # step 5's second run: one measurement, meas->k2, meas->k3
 
 
@@ -955,7 +959,8 @@ def idle_plan() -> list[QuantumCircuit]:
 
 
 def idle_meta() -> dict:
-    return {"cycles": list(IDLE_CYCLES), "repeats": IDLE_REPEATS, "rules": IDLE_RULES}
+    return {"cycles": list(IDLE_CYCLES), "repeats": IDLE_REPEATS, "rules": IDLE_RULES, "alias_khz": IDLE_ALIAS_KHZ,
+            "step5_800_deg": {f"q{r}": a for r, a in IDLE_STEP5_800.items()}}
 
 
 def idle_batch_warning(n_jobs: int) -> str | None:
@@ -983,24 +988,31 @@ def _line(t: Sequence[float], p: Sequence[float], se: Sequence[float]) -> tuple[
     res = [y - a - b * x for x, y in zip(t, p, strict=True)]
     rss = sum(e * e for e in res)
     carried = math.sqrt(sum(((x - tm) * e) ** 2 for x, e in zip(t, se, strict=True))) / sxx
-    return a, b, max(math.sqrt(rss / (n - 2) / sxx), carried), math.sqrt(rss / n)
+    errors = [e for e in (math.sqrt(rss / (n - 2) / sxx), carried) if math.isfinite(e)]
+    return a, b, max(errors) if errors else math.nan, math.sqrt(rss / n)
 
 
-def idle_verdict(steps: Sequence[float], resid: float, f: float, f_se: float, f800: float) -> tuple[str, int | None]:
-    """steps: turns between neighbouring pauses (deg); f, f_se: fitted frequency (kHz); f800: the 800 ns turn as a
-    frequency (kHz, the smallest of its aliases)."""
+def idle_verdict(steps: Sequence[float], resid: float, f: float, f_se: float, turn800: float,
+                 step5: float) -> tuple[str, int | None]:
+    """steps: turns between neighbouring pauses (deg); f, f_se: fitted frequency (kHz); turn800: this run's 800 ns
+    turn (deg, in -180..180); step5: step 5's 800 ns turn of the same receiver (deg)."""
     R = IDLE_RULES
-    if max(abs(s) for s in steps) > R["step_max_deg"]:
+    f800 = turn800 / 360 / (IDLE_LONGEST * 20e-3) * 1e3  # kHz, the smallest of the 800 ns turn's aliases
+    k = round((f - f800) / IDLE_ALIAS_KHZ)
+    fk = f800 + k * IDLE_ALIAS_KHZ
+    if not math.isfinite(f_se) or max(abs(s) for s in steps) > R["step_max_deg"]:
         return f"UNCLEAR: a step of 100 ns turns it by more than {R['step_max_deg']:g} deg, the unwrap is unsafe", None
     if resid > R["resid_max_deg"]:
         return f"UNCLEAR: the turns do not grow linearly with the pause (RMS {resid:.1f} deg)", None
     if f_se > R["se_max_khz"]:
         return f"UNCLEAR: the frequency's error {f_se:.0f} kHz is above {R['se_max_khz']:g}", None
-    k = round((f - f800) / IDLE_ALIAS_KHZ)
-    fk = f800 + k * IDLE_ALIAS_KHZ
+    moved = _wrap(turn800 - step5)
+    if abs(moved) > R["step5_max_deg"]:
+        return (f"UNCLEAR: the 800 ns turn moved by {moved:+.0f} deg since step 5 (pauses dropped or the frequency "
+                f"drifted), so the alias numbers do not carry over; descriptive: fit {f:+.0f} kHz, alias {k:+d}"), None
     if abs(f - fk) > R["alias_tol_khz"]:
         return f"UNCLEAR: {f:+.0f} kHz is {abs(f - fk):.0f} kHz from the nearest alias {fk:+.0f}", None
-    return f"ALIAS {k:+d}: {fk:+.0f} kHz (fit {f:+.0f} +- {f_se:.0f})", k
+    return f"ALIAS {k:+d}: fit {f:+.0f} +- {f_se:.0f} kHz (alias {fk:+.0f})", k
 
 
 def analyze_idle(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
@@ -1036,7 +1048,8 @@ def analyze_idle(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
     R = IDLE_RULES
     lines.append(f"Rule, per receiver: unwrap the turns in steps of 100 ns (UNCLEAR if a step exceeds "
                  f"{R['step_max_deg']:g} deg), fit a line (UNCLEAR if its RMS residual exceeds {R['resid_max_deg']:g} "
-                 f"deg or the frequency's error {R['se_max_khz']:g} kHz); ALIAS k if the fitted frequency lies within "
+                 f"deg or the frequency's error {R['se_max_khz']:g} kHz; UNCLEAR if the 800 ns turn lies more than "
+                 f"{R['step5_max_deg']:g} deg from step 5's); ALIAS k if the fitted frequency lies within "
                  f"{R['alias_tol_khz']:g} kHz of (800 ns turn + 360 k) / 800 ns")
     verdicts = {}
     for r in RECEIVERS:
@@ -1050,18 +1063,22 @@ def analyze_idle(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
         ts = [n * 20e-3 for n in IDLE_CYCLES]  # us
         a, slope, slope_se, resid = _line(ts, unwrapped, [est[n][r][1] for n in IDLE_CYCLES])
         f, f_se = slope / 360 * 1e3, slope_se / 360 * 1e3  # kHz
-        f800 = raw[-1] / 360 / 0.8 * 1e3
-        verdict, k = idle_verdict(steps, resid, f, f_se, f800)
+        turn800 = est[IDLE_LONGEST][r][0]
+        verdict, k = idle_verdict(steps, resid, f, f_se, turn800, IDLE_STEP5_800[r])
         verdicts[r] = verdict.split(":")[0]  # "ALIAS -1" or "UNCLEAR"
-        gap = _wrap(est[30][r][0]) if 30 in est else math.nan
-        lines.append(f"  q{r}: unwrapped {' '.join(f'{p:+.0f}' for p in unwrapped)} deg; line {a:+.1f} deg + "
-                     f"{f:+.0f} +- {f_se:.0f} kHz, RMS {resid:.1f} deg: {verdict}")
+        lines.append(f"  q{r}: unwrapped {' '.join(f'{p:+.0f}' for p in unwrapped)} deg; line: {a:+.1f} deg at 0, "
+                     f"{f:+.0f} +- {f_se:.0f} kHz, RMS {resid:.1f} deg; 800 ns turn {turn800:+.1f} (step 5 "
+                     f"{IDLE_STEP5_800[r]:+.1f}): {verdict}")
         m, k2, k3 = STEP5_K[r]
-        lines.append(f"      descriptive: intercept {a:+.1f} deg (step 5: w80 - 2w = +6.6 at q1); 600 ns turn "
-                     f"{gap:+.1f}; step 5's second run with it: meas->k2 {_wrap(m + gap):+.1f} (seen {k2:+.1f}), "
-                     f"meas->k3 {_wrap(2 * (m + gap)):+.1f} (seen {k3:+.1f})")
+        gap_direct = est[30][r][0]
+        gap_line = _wrap(slope * 0.6)
+        lines.append(f"      descriptive: intercept {a:+.1f} deg (step 5 suggests {IDLE_STEP5_PHI0[r]:+.1f}); 600 ns "
+                     f"turn {gap_direct:+.1f} measured, {gap_line:+.1f} by the line's slope; step 5's second run "
+                     f"(time only): meas->k2 {_wrap(m + gap_direct):+.1f} / {_wrap(m + gap_line):+.1f} (seen {k2:+.1f}), "
+                     f"meas->k3 {_wrap(2 * (m + gap_direct)):+.1f} / {_wrap(2 * (m + gap_line)):+.1f} (seen {k3:+.1f})")
         metrics["receivers"][f"q{r}"] = {"unwrapped": unwrapped, "intercept": a, "khz": f, "khz_se": f_se,
-                                         "rms": resid, "khz_800": f800, "alias": k, "verdict": verdicts[r].split()[0]}
+                                         "rms": resid, "turn_800": turn800, "alias": k,
+                                         "verdict": verdicts[r].split()[0]}
     main, other = RECEIVERS
     lines.append(f"Answer (q{main}): {verdicts[main]}; q{other}: {verdicts[other]}")
     metrics["answer"] = verdicts[main]
