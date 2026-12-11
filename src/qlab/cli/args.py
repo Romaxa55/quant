@@ -119,6 +119,9 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--copies", type=int, default=None, metavar="M",
                    help=f"--twirl: untwirled copies of the witness and of the no-gate circuits per cell (default 16, "
                         f">= {F.COPIES_MIN}): drift between circuits and the untwirled reading")
+    f.add_argument("--twirl-window-a", choices=F.WINDOWS_A, default="IXYZ",
+                   help="--twirl: the Paulis A may get in M's measurement window; IZ keeps A in its prepared state "
+                        "there, as in the untwirled copies (docs/kalai/run-7b-iz.md)")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

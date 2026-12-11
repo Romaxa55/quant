@@ -21,6 +21,9 @@ MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 Op = tuple
 
 
+WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
+
+
 @dataclass(frozen=True)
 class Setting:
     variant: str  # one of WITNESSES | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
@@ -29,12 +32,19 @@ class Setting:
     sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
     basis: str = ""  # bell-*: "ZZ" or "XX"; bellp-*: one of BELL_PHASE_BASES (A's basis, then the target's)
     instance: int = -1  # >= 0: one of several instances of the same setting (twirled; copies in a twirl run)
+    window_a: str = "IXYZ"  # twirled: the Paulis A may get in M's measurement window ("IZ": A waits there in |sa>)
+
+    def __post_init__(self):
+        if self.window_a not in WINDOWS_A or (self.window_a != "IXYZ" and self.variant != "twirled"):
+            raise ValueError(f"window_a {self.window_a!r}: one of {WINDOWS_A}, and other than IXYZ only when twirled")
 
     @property
     def name(self) -> str:
         if self.variant.startswith("bell"):
             return f"fdnc-{self.variant}-{self.basis}"
         tail = f"-t{self.instance}" if self.instance >= 0 else ""
+        if self.variant == "twirled" and self.window_a == "IZ":
+            tail += "-iz"
         return f"fdnc-{self.variant}-k{self.rounds}-{'01'[self.sa]}{'+-'[self.sb]}{tail}"
 
     @property
@@ -106,10 +116,15 @@ TWIRL_MIN, COPIES_MIN = 8, 4  # instances per cell: the error of the mixture com
 
 
 def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[Sequence[int]] = SIGNS,
-               seed: int | None = 2026) -> list[Setting]:
+               seed: int | None = 2026, window_a: str = "IXYZ") -> list[Setting]:
     """A twirl run: the twirled witness (`twirl` random instances per k and preparation), identical untwirled copies
     of mediated-barrier and of spam (`copies` each) and the phase-robust Bell circuits, shuffled together so that
-    drift between circuits hits every family alike."""
+    drift between circuits hits every family alike.
+
+    window_a="IZ": in M's measurement window A gets only I or Z, so A waits for that measurement in the state it was
+    prepared in, as in the untwirled copies; the window is then twirled on A by Z only (docs/kalai/run-7b-iz.md)."""
+    if window_a not in WINDOWS_A:
+        raise ValueError(f"A's window Paulis are one of {WINDOWS_A}, got {window_a!r}")
     rounds = sorted(set(rounds))
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     if len(preps) < 2 or any(p not in SIGNS for p in preps):
@@ -120,7 +135,8 @@ def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[S
         raise ValueError(f"need at least {TWIRL_MIN} twirl instances and {COPIES_MIN} copies per cell: the error "
                          "of the mixture is estimated from their spread")
     out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
-    out += [Setting("twirled", k, sa, sb, instance=t) for k in rounds for sa, sb in preps for t in range(twirl)]
+    out += [Setting("twirled", k, sa, sb, instance=t, window_a=window_a) for k in rounds for sa, sb in preps
+            for t in range(twirl)]
     out += [Setting("mediated-barrier", k, sa, sb, instance=t) for k in rounds for sa, sb in preps
             for t in range(copies)]
     out += [Setting("bellp-mediated", 1, basis=b) for b in BELL_PHASE_BASES]
@@ -191,7 +207,7 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
                 pc, pt, pi = rng.choice("IXYZ"), rng.choice("IXYZ"), rng.choice("IXYZ")
                 o += [*_paulis({c: pc, t: pt, idle: pi}), ("barrier", a, m, b), ("cx", c, t), ("barrier", a, m, b),
                       *_paulis({**dict(zip((c, t), _image_through_cx(pc, pt))), idle: pi})]
-            pa, pb = rng.choice("IXYZ"), rng.choice("IXYZ")  # M's measurement window: A and B idle
+            pa, pb = rng.choice(s.window_a), rng.choice("IXYZ")  # M's measurement window: A and B idle
             o += [*_paulis({a: pa, b: pb}), ("barrier", a, m, b), ("mid", m, i), ("joint", a, b), ("barrier", a, m, b),
                   *_paulis({a: pa, b: pb})]
         elif s.mediated:
