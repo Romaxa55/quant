@@ -286,13 +286,30 @@ def main() -> None:
   <div class="big" style="margin-top:50px">Боб, формат — в репозитории. <span class="accent">Мы слушаем.</span></div>
   <div class="foot"><span>github.com/Romaxa55/quant</span><span>QuTech Tuna-9 · декабрь 2026</span></div>
 </section>''')
+    s.append('''<section class="slide" style="justify-content:center">
+  <h2>Видео с озвучкой</h2>
+  <video controls preload="metadata" poster="whisper-time-machine.jpg" src="whisper-time-machine.mp4" style="width:1440px;height:810px;margin:24px auto 0;background:#000;border-radius:8px"></video>
+</section>''')
 
     css = open(os.path.join(HERE, "style.css")).read()
     html = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Сообщение из будущего</title>'
             f'<style>{css}</style></head><body>\n' + "\n".join(s) + '''
 <script>
-const n = parseInt(location.hash.slice(1) || "1", 10);
-document.querySelectorAll(".slide").forEach((e, i) => e.classList.toggle("on", i + 1 === n));
+const slides = [...document.querySelectorAll(".slide")];
+const num = () => parseInt(location.hash.slice(1) || "1", 10);
+function show() {
+  slides.forEach((e, i) => e.classList.toggle("on", i + 1 === num()));
+  const k = Math.min(innerWidth / 1920, innerHeight / 1080, 1);
+  slides.forEach(e => { e.style.transform = k < 1 ? `scale(${k})` : ""; e.style.transformOrigin = "top left"; });
+}
+show();
+addEventListener("hashchange", show);
+addEventListener("resize", show);
+addEventListener("keydown", e => {
+  if (e.target.tagName === "VIDEO") return;
+  if ((e.key === "ArrowRight" || e.key === "PageDown") && num() < slides.length) location.hash = num() + 1;
+  if ((e.key === "ArrowLeft" || e.key === "PageUp") && num() > 1) location.hash = num() - 1;
+});
 </script></body></html>''')
     open(sys.argv[1], "w").write(html)
     print(f"{len(s)} slides -> {sys.argv[1]}")

@@ -26,7 +26,7 @@
 
 Сырые отсчёты каждого запуска лежат в [`runs/`](runs/).
 
-Презентации и видео — [`presentation/`](presentation/README.md).
+Презентации и видео — [`presentation/`](presentation/README.md). Видео с озвучкой: [«Что умеет квантовый компьютер: игра CHSH на Tuna-9»](presentation/quantum-chsh-ru.mp4) (3:36), [«Шёпот: машина времени на кубитах»](presentation/whisper/whisper-time-machine.mp4) (4:36).
 
 ## Опыты подробно
 
