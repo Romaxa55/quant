@@ -284,17 +284,18 @@ def test_common_cause_is_not_together(path):
     assert "together" not in m["verdict"], m["verdict"]
 
 
-@pytest.mark.parametrize("phi_wait", [None, 24.0], ids=["same-turn", "waiting-turns-less"])
+@pytest.mark.parametrize("phi_wait", [None, 24.0, 15.0], ids=["same-turn", "waiting-turns-less", "fake-together"])
 def test_b_turn_and_the_echo_path_into_together(phi_wait):
     """B's turn per round is read off x_B against B's net count of unrefocused windows, in the full round (per shot,
     from M's record) and with M waiting (per copy, from its pattern). The echo common cause grows with that turn: if
     it differs with M measured and waiting, the common cause does not cancel in 'together', and the printed estimate
-    c (1 - ratio^2) accounts for what lands there."""
+    c (1 - ratio^2) accounts for what lands there. At 30 against 15 degrees the verdict names 'together' with no joint
+    event in the model, and the plan's rule says it is not separated from the echo path."""
     plan = F.plan_factorial((1, 2, 4), 8)
     res = F.analyze(plan, _synthetic(plan, 16384, 3, eps=0.01, phi_deg=30, phi_wait_deg=phi_wait), (4, 2, 5),
                     window=4096)
     turn, together = res.metrics["b_turn"], res.metrics["parts"]["together"]
-    assert abs(turn["measured"] - 30) < 0.5 and abs(turn["waiting"] - (phi_wait or 30)) < 0.5, turn
+    assert abs(turn["measured"] - 30) < 0.2 and abs(turn["waiting"] - (phi_wait or 30)) < 0.2, turn
     assert any(line.startswith("  B's turn per round: CX + M measured 30.") for line in res.lines)
     if phi_wait is None:
         assert abs(turn["leak"]) < 3 * turn["leak_se"] + 1e-5
@@ -302,6 +303,11 @@ def test_b_turn_and_the_echo_path_into_together(phi_wait):
     else:
         assert together["value"] > 0 and turn["leak"] > 10 * turn["leak_se"], (together, turn)
         assert abs(turn["together_less_leak_sigma"]) < 2, turn
+    if phi_wait == 15.0:
+        assert res.metrics["verdict"].startswith("SOURCE: together"), res.metrics["verdict"]
+        assert turn["reading"] == "'together' is not separated from the echo common cause at different B turns"
+    else:
+        assert turn["reading"] == "the rule is not applied: the verdict does not name 'together'", turn
 
 
 ALL = dict.fromkeys(F.FACTORIAL, 0.003)

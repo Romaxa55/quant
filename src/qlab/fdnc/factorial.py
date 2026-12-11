@@ -140,7 +140,10 @@ def _turn_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], parts: 
     waiting. A common cause through B's echo (which CX(M,B) ties to M's state) grows about as the square of that turn;
     if the turns differ, it does not cancel in 'together' and leaves about c (1 - r^2) there, r the ratio of the turns
     (waiting over measured), c that common cause in the full round, estimated as minus what the model of M's record
-    takes away from it (record line above)."""
+    takes away from it (record line above). c holds everything that model predicts, not only the echo path, and M's
+    readout errors bias c and the measured turn: the estimate is a scale, not an exact correction. The plan's rule: if
+    the verdict names 'together' and 'together' less the estimate is under PART_SIGMA (t tail, 'together's dof),
+    'together' is not separated from this path."""
     (pm, pm_se, nm), (pw, pw_se, nw) = _b_turn(settings, bits, IDENTICAL), _b_turn(settings, bits, "fx-gate")
     out: dict = {"measured": pm, "measured_se": pm_se, "waiting": pw, "waiting_se": pw_se}
     lines.append(f"  B's turn per round: {LABELS[IDENTICAL]} {pm:.2f} +- {pm_se:.2f} deg ({nm} copies), "
@@ -148,7 +151,9 @@ def _turn_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], parts: 
     rec = metrics.get("record", {}).get(IDENTICAL)
     together = parts.get("together", {})
     if not (rec and "value" in together and pm > 0 and all(map(math.isfinite, (pm, pm_se, pw, pw_se)))):
-        lines.append("      echo path into 'together': not computed (a turn, the record line or 'together' is missing)")
+        out["reading"] = ("not computed (a turn, the record line or 'together' is missing): the rule is not applied, "
+                          "'together' is not checked on this path")
+        lines.append(f"      echo path into 'together': {out['reading']}")
         metrics["b_turn"] = out
         return
     r2 = (pw / pm) ** 2
@@ -157,12 +162,19 @@ def _turn_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], parts: 
     leak = c * (1 - r2)
     leak_se = math.hypot((1 - r2) * c_se, c * r2_se)
     rest, rest_se = together["value"] - leak, math.hypot(together["se"], leak_se)
+    rest_sig = _t_sig(rest, rest_se, together["dof"])
+    if not (metrics.get("verdict", "").startswith("SOURCE") and together["sigma"] >= PART_SIGMA):
+        reading = "the rule is not applied: the verdict does not name 'together'"
+    elif rest_sig >= PART_SIGMA:
+        reading = f"'together' stays at least {PART_SIGMA:g} sigma without the echo path"
+    else:
+        reading = "'together' is not separated from the echo common cause at different B turns"
     out.update(r2=r2, r2_se=r2_se, c=c, c_se=c_se, leak=leak, leak_se=leak_se, together_less_leak=rest,
-               together_less_leak_se=rest_se, together_less_leak_sigma=rest / rest_se if rest_se > 0 else math.nan)
+               together_less_leak_se=rest_se, together_less_leak_sigma=rest_sig, reading=reading)
     lines.append(f"      (ratio)^2 {r2:.3f} +- {r2_se:.3f}; common cause through M's record in the full round c = "
                  f"{c:+.5f} +- {c_se:.5f}; echo path into 'together' about c (1 - ratio^2) = {leak:+.5f} +- "
-                 f"{leak_se:.5f}; 'together' less it {rest:+.5f} +- {rest_se:.5f} "
-                 f"({_sigma(out['together_less_leak_sigma'], '+')} sigma) (1 sigma)")
+                 f"{leak_se:.5f} (1 sigma, statistical only); 'together' less it {rest:+.5f} +- {rest_se:.5f}, "
+                 f"{_sigma(rest_sig, '+')} sigma ({together['dof']:.0f} dof) -> {reading}")
     metrics["b_turn"] = out
 
 
