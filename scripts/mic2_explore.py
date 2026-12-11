@@ -33,8 +33,9 @@ REPEAT = RUNS / "20261211-143529-listen-repeat-qi_Tuna-9.json"
 RECORD1 = RUNS / "20261211-063847-listen-replay-qi_Tuna-9.json"
 SEEDS = 12
 # QI batches 997552 and 997557 ran 311.1 s and 188.4 s (reserved_at to finished_at, read from QI; not in the run file)
-# for 8 x 131072 shots: an upper bound on one shot, overhead included
-SHOT_MS = (311.1 + 188.4) / (8 * M.SHOTS) * 1e3
+# for 8 x 131072 shots, overhead included; a rng-wait shot is 20 us longer than a rng-h shot, so 10 us above the
+# average: an upper bound on one rng-wait shot
+SHOT_MS = (311.1 + 188.4) / (8 * M.SHOTS) * 1e3 + M.RNG_WAIT * M.CYCLE_NS / 2 / 1e6
 ACF_LAGS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 
@@ -147,7 +148,7 @@ def memory() -> None:
         show(f"the probability jumps between 0.5 +- {a}, on average every {1 / switch:.0f} shots",
              lambda rng, switch=switch, a=a: rng.random(n) < np.where(flips(rng, n, switch), 0.5 + a, 0.5 - a))
 
-    print(f"  how long it holds: plain autocorrelation of the raw bits, mean over the copies (one shot is at most "
+    print(f"  how long it holds: plain autocorrelation of the raw bits, mean over the copies (one rng-wait shot is at most "
           f"{SHOT_MS:.2f} ms)")
     for j in (2, 5, 8):
         r = np.mean([acf(s[:, j], 256) for s in wait], axis=0)
