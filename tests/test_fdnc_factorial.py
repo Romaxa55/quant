@@ -307,7 +307,7 @@ def test_b_turn_and_the_echo_path_into_together(phi_wait):
         assert res.metrics["verdict"].startswith("SOURCE: together"), res.metrics["verdict"]
         assert turn["reading"] == "'together' is not separated from the echo common cause at different B turns"
     else:
-        assert turn["reading"] == "the rule is not applied: the verdict does not name 'together'", turn
+        assert turn["reading"] == "the rule is not applied: the verdict does not name 'together' as a source", turn
 
 
 ALL = dict.fromkeys(F.FACTORIAL, 0.003)

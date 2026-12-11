@@ -164,7 +164,7 @@ def _turn_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], parts: 
     rest, rest_se = together["value"] - leak, math.hypot(together["se"], leak_se)
     rest_sig = _t_sig(rest, rest_se, together["dof"])
     if not (metrics.get("verdict", "").startswith("SOURCE") and together["sigma"] >= PART_SIGMA):
-        reading = "the rule is not applied: the verdict does not name 'together'"
+        reading = "the rule is not applied: the verdict does not name 'together' as a source"
     elif rest_sig >= PART_SIGMA:
         reading = f"'together' stays at least {PART_SIGMA:g} sigma without the echo path"
     else:
