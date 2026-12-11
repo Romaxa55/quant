@@ -15,6 +15,8 @@ message: one circuit per bit, the receivers read in their decoder bases; every s
 
 from __future__ import annotations
 
+# ruff: noqa: F401
+
 from qlab.whisper.beacon import (
     BEACON_BITS,
     BEACON_DECODER,
@@ -76,7 +78,6 @@ from qlab.whisper.core import (
     to_bits,
 )
 
-# ruff: noqa: F401
 from qlab.whisper.helpers import (
     _bitk,
     _circ_median,

@@ -50,6 +50,8 @@ analysis, e.g. to A=|0>, which cannot relax.
 
 from __future__ import annotations
 
+# ruff: noqa: F401
+
 from qlab.fdnc.analysis import (
     analyze,
     analyze_strings,
@@ -89,7 +91,6 @@ from qlab.fdnc.noise import (
     to_stim,
 )
 
-# ruff: noqa: F401
 from qlab.fdnc.schemas import (
     BELL_PHASE_BASES,
     COPIES_MIN,

@@ -481,6 +481,7 @@ class _GoesOffline:
 
 def test_backend_going_offline_between_batches_gives_the_resume_hint(monkeypatch, capsys):
     from qlab import cli
+    from qlab.cli import run as cli_run  # make_target and the QI fetchers are looked up in this module
 
     monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
     circuits = X.chsh().circuits
@@ -494,7 +495,7 @@ def test_backend_going_offline_between_batches_gives_the_resume_hint(monkeypatch
         B.BackendTarget("qi:Tuna-9", _GoesOffline(1, error=OSError("connection reset")), is_hardware=True,
                         max_circuits=2).run(circuits, 100)
 
-    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
+    monkeypatch.setattr(cli_run, "make_target", lambda spec, **kw: B.BackendTarget(
         spec, _GoesOffline(1), is_hardware=True, max_circuits=2))
     assert cli.main(["chsh", "-t", "qi:Tuna-9", "-s", "100"]) == 2
     err = capsys.readouterr().err
@@ -503,13 +504,14 @@ def test_backend_going_offline_between_batches_gives_the_resume_hint(monkeypatch
 
 def test_resume_that_fails_again_lists_the_earlier_batches_too(monkeypatch, capsys):
     from qlab import cli
+    from qlab.cli import run as cli_run  # make_target and the QI fetchers are looked up in this module
 
     monkeypatch.setattr(B, "_transpile", lambda circuits, backend, options=None: list(circuits))
     circuits = X.chsh().circuits
     done = {qc.name: B.RunResult({"00": 100}, None) for qc in circuits[:2]}
-    monkeypatch.setattr(cli, "qi_circuit_files", lambda *a, **k: {})
-    monkeypatch.setattr(cli, "fetch_qi_batches", lambda *a, **k: B.QIFetch(done, [], [], dict.fromkeys(done, 994700)))
-    monkeypatch.setattr(cli, "make_target", lambda spec, **kw: B.BackendTarget(
+    monkeypatch.setattr(cli_run, "qi_circuit_files", lambda *a, **k: {})
+    monkeypatch.setattr(cli_run, "fetch_qi_batches", lambda *a, **k: B.QIFetch(done, [], [], dict.fromkeys(done, 994700)))
+    monkeypatch.setattr(cli_run, "make_target", lambda spec, **kw: B.BackendTarget(
         spec, _GoesOffline(0), is_hardware=True, max_circuits=2))
     resume = ["chsh", "-t", "qi:Tuna-9", "-s", "100", "--qi-batches", "994700"]
     assert cli.main(resume) == 2
@@ -517,7 +519,7 @@ def test_resume_that_fails_again_lists_the_earlier_batches_too(monkeypatch, caps
     assert "submitting new batch 1 of 1" in err and "submitted so far: 994700 (resume with --qi-batches)" in err
 
     def target(*args, **kw):
-        monkeypatch.setattr(cli, "make_target", lambda spec, **_: B.BackendTarget(
+        monkeypatch.setattr(cli_run, "make_target", lambda spec, **_: B.BackendTarget(
             spec, _GoesOffline(*args, **kw), is_hardware=True, max_circuits=1))
 
     for broken in (None, "result", "counts"):
