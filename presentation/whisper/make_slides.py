@@ -155,6 +155,8 @@ def main() -> None:
     model = bool(send and send.get("model"))
     got = bool(send and send["receivers"]["q1"]["sigma"] > RULE_SIGMA)  # rule 1 of step 4: q1 above 5 errors
     sent_at = (send or {}).get("sent_utc", "")
+    if send and not model and not sent_at:
+        raise SystemExit("send.json of a real send needs \"sent_utc\": \"HH:MM\" (the first batch's created_on on the QI server)")
     badge = '<div class="simbadge">МОДЕЛЬ по калибровке</div>' if model else ""
     if send and not model and got:
         q1 = send["receivers"]["q1"]
@@ -271,7 +273,7 @@ def main() -> None:
                  f'<li>маяк дошёл в настоящем: {send["receivers"]["q1"]["agree"]} из 32, {ru(send["receivers"]["q1"]["sigma"], 0)} σ</li>'
                  if got else f'<li>маяк в настоящем не дошёл ({ru(send["receivers"]["q1"]["sigma"], 1)} σ): шаг 4 ничего не говорит</li>'
                  if send else "")
-    know = ('<li>приёмник отличает настоящий приём от шума</li>' if got else
+    know = ('<li>приёмник отличает настоящий приём от шума</li>' if got and not model else
             '<li>как выглядит приём, мы знаем по модели; настоящий приём — в README</li>' if model else "")
     s.append(f'''<section class="slide">
   <h2>Итог</h2>

@@ -66,6 +66,8 @@ def main() -> None:
     q1 = send["receivers"]["q1"] if send else None
     got = bool(q1 and q1["sigma"] > RULE_SIGMA)
     sent_at = (send or {}).get("sent_utc", "")
+    if real and not sent_at:
+        raise SystemExit('send.json of a real send needs "sent_utc": "HH:MM" (the first batch\'s created_on on the QI server)')
     sub: dict[str, str] = {}
 
     if real:
@@ -120,7 +122,7 @@ def main() -> None:
     if got and real:
         summary.append(f"Сообщение в настоящем дошло: {q1['agree']} {plural(q1['agree'], 'бит', 'бита', 'бит')} из 32.")
     elif real:
-        summary.append("Маяк в настоящем не дошёл, проверять было нечего.")
+        summary.append("Маяк в настоящем не дошёл, и шаг 4 ничего не говорит.")
     if after:
         z = after["receivers"]["q1"]["sigma"]
         summary.append("После отправки эха нет." if abs(z) <= RULE_SIGMA else
