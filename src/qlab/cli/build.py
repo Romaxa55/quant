@@ -28,6 +28,8 @@ def _build(args) -> X.Experiment:
             return X.qrng(args.bytes, args.qubits)
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
+        case "ladder":
+            return X.ladder(tuple(_ints(args.layout, len(P.ROLES))))
         case "listen":
             picked = [flag for flag in ("replay", "rng", "repeat") if getattr(args, flag)]
             if len(picked) != 1:

@@ -23,6 +23,7 @@ from qlab.cli.build import (
 from qlab.cli.offline import (
     _fdnc_from_run,
     _fdnc_stim,
+    _ladder_from_run,
     _listen_from_run,
     _phone_from_run,
     _whisper_from_run,

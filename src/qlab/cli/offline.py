@@ -8,6 +8,7 @@ from pathlib import Path
 
 from qlab import experiments as X
 from qlab import fdnc as F
+from qlab import ladder as LD
 from qlab import listen as L
 from qlab import mic2 as M
 from qlab import phone as P
@@ -35,6 +36,33 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     if data["meta"].get("layout"):
         print("Layout: " + ", ".join(f"{r}=q{q}" for r, q in data["meta"]["layout"].items()))
     _, lines, _ = P.analyze_counts(data["counts"], data["meta"].get("phases", P.PHASES))
+    print("\n".join(lines))
+    return 0
+
+
+def _ladder_from_run(args, exp: X.Experiment) -> int:
+    """Re-analyse a saved ladder run from its counts and packed shots: no network."""
+    path = Path(args.from_run)
+    try:
+        data = json.loads(path.read_text())
+        meta = data.get("meta", {})
+        names = meta.get("circuits")
+        if data.get("experiment") != "ladder" or names != [qc.name for qc in exp.circuits]:
+            raise ValueError(f"{path.name} is not a run of these ladder circuits")
+        if len(data["counts"]) != len(names):
+            raise ValueError(f"{path.name} has {len(data['counts'])} counts for {len(names)} circuits")
+        if meta.get("rules") != json.loads(json.dumps(exp.meta["rules"])):
+            raise ValueError(f"{path.name} was recorded with other rules than the code has now")
+        shots = ([F.unpack(s) for s in data["shots"]]
+                 if len(data.get("shots") or []) == len(names) and all("bits_b64" in s for s in data["shots"]) else None)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if data.get("note"):
+        print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
+    print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
+    print("Layout: " + ", ".join(f"{r}=q{q}" for r, q in meta["layout"].items()))
+    _, lines, _ = LD.analyze_counts(data["counts"], meta.get("phases", P.PHASES), shots)
     print("\n".join(lines))
     return 0
 

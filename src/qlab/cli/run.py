@@ -20,6 +20,7 @@ from qlab.cli.build import _build, _ints
 from qlab.cli.offline import (
     _fdnc_from_run,
     _fdnc_stim,
+    _ladder_from_run,
     _listen_from_run,
     _phone_from_run,
     _whisper_from_run,
@@ -49,6 +50,8 @@ def cmd_experiment(args) -> int:
     if getattr(args, "from_run", None):
         if args.experiment == "phone":
             return _phone_from_run(args, exp)
+        if args.experiment == "ladder":
+            return _ladder_from_run(args, exp)
         if args.experiment == "whisper":
             return _whisper_from_run(args, exp)
         if args.experiment == "listen":
