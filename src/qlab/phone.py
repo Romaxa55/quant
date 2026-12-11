@@ -255,7 +255,7 @@ def analyze_counts(counts: Sequence[dict[str, int]], j: int = PHASES) -> tuple[d
 
 
 def verdict(fams: dict[str, Family]) -> list[str]:
-    """The reading rules of the README plan."""
+    """The reading rules of the plan (docs/everett-phone.md)."""
     coh, env, mea, ctl = fams["coherent"], fams["environment"], fams["measured"], fams[CONTROL]
     out = []
 

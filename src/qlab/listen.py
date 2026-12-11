@@ -1,6 +1,6 @@
 """Quantum microphone, record 1: replay the archive's Bell programs and check their notes with rules fixed before the run.
 
-The archive (README, "Слушаем шум Tuna-9", exploratory) heard each Bell program on the triple 4-2-5 play its own note:
+The archive (docs/noise/README.md, "Слушаем шум Tuna-9", exploratory) heard each Bell program on the triple 4-2-5 play its own note:
 a pure sinusoid of 2.5-2.8 % in the outcome probability, in the same bin of 131072 shots on Dec 6, 9 and 10 (the same
 cQASM each day). The reading that fits: f = frac(F x T_c), the shot period T_c of program c sampling a clock F of the
 control electronics. Three rules, in this order (rules 1 and 2 are about q4's notes; in the mediated programs q2,

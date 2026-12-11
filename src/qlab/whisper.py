@@ -561,7 +561,7 @@ def analyze_pair(counts: Sequence[dict[str, int]]) -> tuple[list[str], dict]:
 # ---------------------------------------------------------------- step 4: a beacon with the time, heard before and after
 
 BEACON_BITS = 32  # Unix time in seconds, most significant bit first
-BEACON_T = 1796954400  # 2026-12-11 02:00:00 UTC: fixed in the README plan before any beacon run
+BEACON_T = 1796954400  # 2026-12-11 02:00:00 UTC: fixed in the plan (docs/whisper/step-4-beacon.md) before any beacon run
 BEACON_DECODER = {1: 152.4, 6: -121.8}  # near vs none, from the repeat calibration (QI 996020-996027)
 BEACON_MARGIN_S = 30 * 60  # 'before' must start at least this long before T: batches go one after another
 BEACON_KINDS = ("before", "send", "after")

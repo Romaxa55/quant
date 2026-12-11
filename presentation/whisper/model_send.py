@@ -10,7 +10,7 @@ import sys
 
 from qlab import whisper as W
 
-SHIFT = {1: 0.89, 6: 0.30}  # README step 4, "Чувствительность": calibrated difference of P(0) in the beacon
+SHIFT = {1: 0.89, 6: 0.30}  # docs/whisper/step-4-beacon.md, "Чувствительность": calibrated difference of P(0) in the beacon
 SEED = 20261211
 
 before = json.load(open(sys.argv[1]))
