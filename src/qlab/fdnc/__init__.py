@@ -43,6 +43,9 @@ Variants:
                location_term) also covers coherent errors of the gates and of idling. The covariance is taken over
                the mixture of instances (_analyze_twirl); identical untwirled copies of mediated-barrier and spam
                run next to it (plan_twirl). The Paulis follow from the circuit's name
+    probe      a twirled "-iz" instance (window_a="IZ") with A's window Pauli I -> X, Z -> Y and nothing else changed:
+               A waits for each of M's measurements in |1>. With its instance it measures how B's error in M's window
+               depends on A's state (probe.py, docs/kalai/run-7c.md); its Paulis follow from the instance's name
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -95,6 +98,17 @@ from qlab.fdnc.noise import (
     to_stim,
 )
 
+from qlab.fdnc.probe import (
+    MOVE_MAX,
+    PROBE_MIN,
+    ProbeReading,
+    excess_windows,
+    fit_chain,
+    flipped,
+    pairs_of,
+    probe_reading,
+    ratio_slope,
+)
 from qlab.fdnc.schemas import (
     BELL_PHASE_BASES,
     COPIES_MIN,

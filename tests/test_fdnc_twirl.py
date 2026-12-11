@@ -407,4 +407,4 @@ def test_iz_window_on_the_command_line(capsys):
     assert "twirled: lam = " in capsys.readouterr().out
     saved = RUNS / "20261211-025437-fdnc_4-2-5-qi_Tuna-9.json"
     assert cli.main(["fdnc", "--from-run", str(saved), "--twirl-window-a", "IZ"]) == 2
-    assert "--twirl-window-a chooses the circuits of a new run" in capsys.readouterr().err
+    assert "--twirl-window-a, --probe and --probe-rounds choose the circuits of a new run" in capsys.readouterr().err
