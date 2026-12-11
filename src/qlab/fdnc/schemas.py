@@ -15,6 +15,7 @@ MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 
 
 # Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
+#           ("wait", q, cycles) q idles that many cycles of 20 ns (between barriers: the others wait too)
 #           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
 #           ("pauli", q, "X" | "Y" | "Z") a twirl Pauli
@@ -23,10 +24,17 @@ Op = tuple
 
 WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
 
+# Run 8 (docs/kalai/run-8.md): untwirled copies, A=|0>, with or without the CX, with M measured or waiting instead.
+# B gets X every round (an echo: B waits in an X eigenstate). Without the measurement M gets X at the start of a
+# round by a pattern fixed per copy, so that it is in |1> about half the rounds, as when it is measured.
+FACTORIAL = ("fx-gate-mid", "fx-mid", "fx-gate", "fx-idle")
+MEAS_CYCLES = 40  # 800 ns: as long as a mid-circuit measurement on Tuna-9 (docs/tuna9-notes.md, step 5 of whisper)
+GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A,M) and CX(M,B); an estimate)
+
 
 @dataclass(frozen=True)
 class Setting:
-    variant: str  # one of WITNESSES | "spam" | "bell-mediated" | "bell-direct" | "bellp-mediated" | "bellp-direct"
+    variant: str  # WITNESSES | FACTORIAL | "spam" | "probe" | "bell-mediated" | "bell-direct" | "bellp-*"
     rounds: int
     sa: int = 0  # witness: A prepared in |sa>, Z_A eigenvalue (-1)^sa
     sb: int = 0  # witness: target prepared in |+> or |->, X eigenvalue (-1)^sb
@@ -67,9 +75,29 @@ class Setting:
         return self.variant in ("bellp-mediated", "mediated-barrier", "twirled", "probe")
 
     @property
+    def factorial(self) -> bool:
+        """One of run 8's families (FACTORIAL): the target is B whether or not M is measured."""
+        return self.variant in FACTORIAL
+
+    @property
+    def gates(self) -> bool:
+        """Run 8: the round has CX(A,M) and CX(M,B)."""
+        return self.variant in ("fx-gate-mid", "fx-gate")
+
+    @property
     def mid_measured(self) -> bool:
-        """M is measured every round and the target is B: the mediated witnesses and mid-only."""
-        return self.mediated or self.variant == "mid-only"
+        """M is measured every round and the target is B: the mediated witnesses, mid-only, fx-gate-mid, fx-mid."""
+        return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid")
+
+    @property
+    def m_flips(self) -> tuple[int, ...]:
+        """Run 8 without M's measurement: 1 where M gets X at the start of the round. M is in |0> in round 1 (as when
+        it is measured: it starts there) and then in |0> or |1> at random, fixed per copy by its name."""
+        if not self.factorial or self.mid_measured:
+            return (0,) * self.rounds
+        rng = random.Random(f"fdnc-fx:{self.name}")
+        state = [0] + [rng.randrange(2) for _ in range(self.rounds - 1)]
+        return tuple([0] + [state[i] ^ state[i - 1] for i in range(1, self.rounds)])
 
     @property
     def n_mid(self) -> int:
@@ -175,6 +203,29 @@ def plan_twirl(rounds: Iterable[int], twirl: int, copies: int, preps: Iterable[S
     return out
 
 
+def plan_factorial(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[int]] = ((0, 0), (0, 1)),
+                   seed: int | None = 2026) -> list[Setting]:
+    """Run 8 (docs/kalai/run-8.md): `copies` copies of each FACTORIAL family per k and preparation, as many copies of
+    spam, and the phase-robust Bell circuits of the mediated pair, shuffled together so that drift between circuits
+    hits every family alike. A=|0> only: then CX(A,M) does nothing logical and the families differ only in what
+    the round does physically (the CX, M's measurement)."""
+    rounds = sorted(set(rounds))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    if len(preps) < 2 or any(p not in SIGNS for p in preps) or any(sa for sa, _ in preps):
+        raise ValueError(f"need the two A=|0> preparations 0+,0- (or a subset of at least two), got {preps}")
+    if len(rounds) < 2 or min(rounds) < 1:
+        raise ValueError("need at least two round counts >= 1, e.g. 1,2")
+    if copies < COPIES_MIN:
+        raise ValueError(f"need at least {COPIES_MIN} copies per cell: the error comes from their spread")
+    out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
+    out += [Setting(v, k, sa, sb, instance=t) for v in FACTORIAL for k in rounds for sa, sb in preps
+            for t in range(copies)]
+    out += [Setting("bellp-mediated", 1, basis=b) for b in BELL_PHASE_BASES]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
 def _image_through_cx(pc: str, pt: str) -> tuple[str, str]:
     """Paulis (q_c, q_t) with CX (p_c x p_t) = (q_c x q_t) CX up to a phase."""
     bits = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
@@ -214,7 +265,7 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         o.append(("barrier", a, m, b))
         return o + [("mz", a, 0), ("mx", m, 1), ("mx", b, 2)]
 
-    tgt = b if s.mid_measured else m
+    tgt = b if s.mid_measured or s.factorial else m
     if s.variant.startswith("bell"):
         o.append(("h", a))
     else:
@@ -226,8 +277,17 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
     o.append(("barrier", a, m, b))
     rng = random.Random(s.twirl_seed) if s.variant in ("twirled", "probe") else None
     window_a = "XY" if s.variant == "probe" else s.window_a  # same draws as "IZ": I -> X, Z -> Y
+    flips = s.m_flips
     for i in range(s.rounds):
-        if s.variant == "mid-only":
+        if s.factorial:
+            if flips[i]:
+                o.append(("x", m))  # M's state for this round when it is not measured
+            o.append(("x", b))  # echo: B waits in an X eigenstate, X turns the sign of the phase it gathers
+            o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", m, GATE_FILL)]
+            o.append(("barrier", a, m, b))
+            o += [("mid", m, i)] if s.mid_measured else [("wait", m, MEAS_CYCLES)]
+            o.append(("joint", a, b))
+        elif s.variant == "mid-only":
             o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
         elif rng is not None:
             # Every cycle is twirled on all three qubits: random Paulis before it, their images through it after.
@@ -284,6 +344,8 @@ def circuit(s: Setting, triple: Sequence[int]):
             qc.barrier(*args)
         elif kind == "pauli":
             getattr(qc, args[1].lower())(args[0])
+        elif kind == "wait":
+            qc.delay(args[1], args[0], unit="dt")  # cQASM wait(n): n cycles of 20 ns on Tuna-9
         elif kind != "joint":
             raise ValueError(f"unknown op {op}")
     return qc

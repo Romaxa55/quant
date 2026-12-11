@@ -59,6 +59,8 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
                 add("DEPOLARIZE1", [q for q in active if q != args[0]], noise.idle)
         elif kind == "joint":
             add("DEPOLARIZE2", args, noise.joint * 15 / 16)
+        elif kind == "wait":  # run 8: M waits as long as it would be measured (or as the CX), the others with it
+            add("DEPOLARIZE1", list(active), noise.idle)
         elif kind != "barrier":
             raise ValueError(f"unknown op {op}")
     return c
@@ -173,7 +175,7 @@ def one_sided_faults(s: Setting, triple: Sequence[int], ops: Sequence[Op] | None
     only an event that acts on A and B at the same moment can (see location_term)."""
     import stim
 
-    if not s.mid_measured:
+    if not (s.mid_measured or s.factorial):
         raise ValueError(f"{s.variant}: the premise is about the witnesses whose target is B")
     a, m, b = triple
     insts = []
