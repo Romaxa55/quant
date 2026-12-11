@@ -33,7 +33,7 @@
 - [Проверка гипотезы Калаи о полной деполяризации](docs/kalai/README.md) — первый прогон, пять следующих, теорема о знаке и калибровка седьмого прогона, по файлам
 - [«Телефон Эверетта»: сообщение из другой ветви и проверка, нужны ли для него ветви](docs/everett-phone.md)
 - [«Шёпот»: сообщение кубитам, к которым никто не прикасается](docs/whisper/README.md) — шаги 1–6
-- [Слушаем шум Tuna-9](docs/noise/README.md) — архив, [поиск сообщения](docs/noise/message-hunt.md), [квантовый микрофон](docs/noise/microphone.md)
+- [Слушаем шум Tuna-9](docs/noise/README.md) — архив, [поиск сообщения](docs/noise/message-hunt.md), [квантовый микрофон](docs/noise/microphone.md), [декомпиляция шума](docs/noise/decompile.md)
 - [Что мы узнали о Tuna-9 и Quantum Inspire](docs/tuna9-notes.md) — особенности железа и сервера, найденные по ходу опытов
 
 ## Опыты
