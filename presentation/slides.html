@@ -256,6 +256,12 @@
   <div class="foot"><span>github.com/Romaxa55/quant</span><span>все опыты и результаты открыты</span></div>
 </section>
 
+<!-- 11. Video -->
+<section class="slide" data-n="11" style="justify-content:center">
+  <h2>Видео с озвучкой</h2>
+  <video controls preload="metadata" poster="quantum-chsh-ru.jpg" src="quantum-chsh-ru.mp4" style="width:1440px;height:810px;margin:24px auto 0;background:#000;border-radius:8px"></video>
+</section>
+
 <script>
   const NS = "http://www.w3.org/2000/svg";
   function el(tag, attrs, text) {
@@ -305,8 +311,23 @@
     });
   })();
 
-  const n = parseInt((location.hash || "#1").slice(1), 10) || 1;
-  document.querySelectorAll(".slide").forEach(s => s.classList.toggle("on", +s.dataset.n === n));
+</script>
+<script>
+const slides = [...document.querySelectorAll(".slide")];
+const num = () => parseInt(location.hash.slice(1) || "1", 10);
+function show() {
+  slides.forEach((e, i) => e.classList.toggle("on", i + 1 === num()));
+  const k = Math.min(innerWidth / 1920, innerHeight / 1080, 1);
+  slides.forEach(e => { e.style.transform = k < 1 ? `scale(${k})` : ""; e.style.transformOrigin = "top left"; });
+}
+show();
+addEventListener("hashchange", show);
+addEventListener("resize", show);
+addEventListener("keydown", e => {
+  if (e.target.tagName === "VIDEO") return;
+  if ((e.key === "ArrowRight" || e.key === "PageDown") && num() < slides.length) location.hash = num() + 1;
+  if ((e.key === "ArrowLeft" || e.key === "PageUp") && num() > 1) location.hash = num() - 1;
+});
 </script>
 </body>
 </html>
