@@ -89,7 +89,8 @@ class BackendTarget:
             transpile_options: dict | None = None, earlier_batches: Sequence[str] = (),
             max_batch: int | None = None) -> Execution:
         """earlier_batches: batches of an earlier invocation being resumed; error hints list them too.
-        max_batch: at most this many circuits per batch (an experiment that keeps compared circuits together)."""
+        max_batch: this many circuits per batch (an experiment that keeps compared circuits together); a provider
+        that takes fewer is refused before anything is submitted."""
         if memory and not self.supports_memory:
             raise TargetError(f"{self.spec}: backend does not return per-shot data")
         max_shots = getattr(self.backend, "max_shots", None)
@@ -98,6 +99,9 @@ class BackendTarget:
         isa = _transpile(circuits, self.backend, transpile_options)
         chunk = self.max_circuits or getattr(self.backend, "max_circuits", None) or len(isa)
         if max_batch:
+            if chunk < min(max_batch, len(isa)):
+                raise TargetError(f"{self.spec} takes at most {chunk} circuits per batch, and this experiment keeps "
+                                  f"groups of {max_batch} together: nothing submitted")
             chunk = min(chunk, max_batch)
 
         run_opts: dict = {"shots": shots, "memory": memory}

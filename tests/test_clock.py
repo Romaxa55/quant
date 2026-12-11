@@ -34,16 +34,23 @@ def _kind(name: str) -> tuple[str, int | None]:
     return "clock", None if parts[1] == "late" else int(parts[1][1:])
 
 
-def _model(qc: QuantumCircuit, rate: float, ghz_turn: float, zz: float = 0.0, ramsey_rate: float | None = None
-           ) -> QuantumCircuit:
+R_RATE = -147e3 * 360 * 20e-9  # q6's idle rate in deg per cycle (whisper step 6)
+
+
+def _model(qc: QuantumCircuit, rate: float, ghz_turn: float, zz: float = 0.0, ramsey_rate: float | None = None,
+           waits: bool = True) -> QuantumCircuit:
     """E turns by rate deg per cycle while it waits in |+> and by ghz_turn during the GHZ part (both put in as one
     rz on E before the first barrier, where only E has gates); zz: a ZZ coupling of Q and E during the GHZ part.
-    ramsey_rate: the ramsey and alone circuits see another rate (a second clock)."""
+    ramsey_rate: the ramsey and alone circuits see another rate (a second clock). R, given E's prefix in the alone
+    circuits, turns at q6's rate. waits False: the server runs no single-qubit wait, so nothing turns with n."""
     kind, n = _kind(qc.name)
     if kind == "readout":
         return qc
     r = ramsey_rate if (ramsey_rate is not None and kind != "clock") else rate
+    if not waits:
+        r = 0.0
     turn = 0.0 if n is None else r * n + (ghz_turn if kind != "alone" else 0.0)
+    r_turn = (R_RATE if waits else 0.0) * n if kind == "alone" else 0.0
     new = qc.copy_empty_like()
     seen = 0
     for inst in qc.data:
@@ -51,15 +58,17 @@ def _model(qc: QuantumCircuit, rate: float, ghz_turn: float, zz: float = 0.0, ra
             seen += 1
             if seen == 1 and turn:
                 new.rz(math.radians(turn), Q["E"])
+            if seen == 1 and r_turn:
+                new.rz(math.radians(r_turn), Q["R"])
             if seen == 2 and zz and kind != "alone":
                 new.rzz(math.radians(zz), Q["Q"], Q["E"])
         new.append(inst)
     return new
 
 
-def _run(rate, ghz_turn, zz=0.0, ramsey_rate=None, shots=4000, seed=4):
+def _run(rate, ghz_turn, zz=0.0, ramsey_rate=None, shots=4000, seed=4, waits=True):
     plan = C.plan()
-    qcs = [_model(qc, rate, ghz_turn, zz, ramsey_rate) for qc in plan]
+    qcs = [_model(qc, rate, ghz_turn, zz, ramsey_rate, waits) for qc in plan]
     sim = AerSimulator(seed_simulator=seed)
     res = sim.run(transpile(qcs, sim, optimization_level=1), shots=shots).result()
     return [qc.name for qc in plan], [res.get_counts(i) for i in range(len(qcs))]
@@ -77,9 +86,8 @@ def test_plan_shape_and_order():
         grp = names[names.index(f"clock-n{n}-z"):][:12]
         assert sorted(grp) == sorted(qc.name for qc in C.group(n))
         assert {_kind(x) for x in grp} == {("clock", n), ("ramsey", n), ("alone", n)}
-        for b in range(3):  # each batch has clock circuits and one ramsey or alone circuit
-            kinds = [_kind(x)[0] for x in grp[4 * b: 4 * b + 4]]
-            assert kinds.count("clock") == 3 - (b == 2) and len(kinds) == 4
+        kinds = [_kind(x)[0] for x in grp]  # clock, the four E readings in the middle batch, clock
+        assert kinds == ["clock"] * 4 + ["ramsey", "ramsey", "alone", "alone"] + ["clock"] * 4
     order = list(C.DELAYS)
     random.Random(C.SEED).shuffle(order)
     assert C.order() == order != sorted(order)
@@ -102,7 +110,10 @@ def test_ghz_part_is_step_3e_and_e_waits_as_written():
             r = [op for op in _ops(C.ramsey(n, "x", ghz_part), e) if op[0] not in ("barrier", "measure")]
             assert r == want[:-1] + [("h", (Q["E"],), ())]
         assert sum(op[0] == "cx" for op in _ops(C.ramsey(n, "y", True))) == 2  # no CX(Q,E)
-        assert not [op for op in _ops(C.ramsey(n, "y", False)) if op[0] in ("cx", "h") and Q["E"] not in op[1]]
+        alone = C.ramsey(n, "y", False)
+        on_r = [(op[0], op[2]) for op in _ops(alone, {Q["R"]}) if op[0] not in ("barrier", "measure")]
+        assert on_r == [(op[0], op[2]) for op in _ops(alone, e) if op[0] not in ("barrier", "measure")]  # R as E
+        assert not [op for op in _ops(alone) if op[0] in ("cx", "h", "rz") and not {Q["E"], Q["R"]} & set(op[1])]
     late = [op for op in _ops(C.circuit(None), e) if op[0] not in ("barrier", "measure")]
     assert late == [("delay", (Q["E"],), (float(C.LONGEST),)), ("h", (Q["E"],), ()), ("cx", (Q["E"],), ())]
     with pytest.raises(ValueError):
@@ -110,18 +121,27 @@ def test_ghz_part_is_step_3e_and_e_waits_as_written():
 
 
 def test_transpiled_for_tuna9_keeps_e_s_waits_around_its_h():
+    from compute_api_client import BackendType
     from fdnc_support import TUNA9_EDGES
-    from qiskit.providers.fake_provider import GenericBackendV2
     from qiskit_quantuminspire import cqasm
+    from qiskit_quantuminspire.qi_backend import QIBackend
 
     from qlab.backends import _transpile
     from qlab.experiments import clock
 
     exp = clock()
-    model = GenericBackendV2(num_qubits=9, basis_gates=["cz", "rz", "rx", "ry", "x", "h"], coupling_map=TUNA9_EDGES,
-                             seed=1)  # gates the QI cQASM writer knows
+    bt = BackendType(id=1, name="Tuna-9", infrastructure="x", description="x", image_id="x", is_hardware=True,
+                     supports_raw_data=True, features=[], default_compiler_config={},
+                     gateset=["H", "X", "Y", "Z", "Rx", "Ry", "Rz", "X90", "mX90", "Y90", "mY90", "CZ", "measure",
+                              "barrier", "wait", "init", "reset"],
+                     topology=[list(e) for e in TUNA9_EDGES], nqubits=9, status="idle", messages={},
+                     default_number_of_shots=1024, max_number_of_shots=16384, enabled=True, identifier="tuna-9",
+                     protocol_version=1, job_execution_time_limit=60, max_jobs_per_batch_job=4,
+                     batchjobs_per_queue_limit=1)
+    target = QIBackend(bt)  # QI's own target, built offline: no dt, cQASM gates
     for n in (0, 16, 64):
-        isa = _transpile([C.circuit(n, phi=P.phases()[2]), C.ramsey(n, "y", True)], model, exp.transpile)
+        isa = _transpile([C.circuit(n, phi=P.phases()[2]), C.ramsey(n, "y", True), C.ramsey(n, "x", False)], target,
+                         exp.transpile)
         for qc in isa:
             on_e = [op for op in _ops(qc, {Q["E"]}) if op[0] not in ("barrier", "measure")]
             delays = [(k, op[2][0]) for k, op in enumerate(on_e) if op[0] == "delay"]
@@ -135,6 +155,8 @@ def test_transpiled_for_tuna9_keeps_e_s_waits_around_its_h():
             for x in (C.LONGEST - n, n):
                 if x:
                     assert f"wait({x}) q[{Q['E']}]" in text
+                    if "alone" in qc.name:
+                        assert f"wait({x}) q[{Q['R']}]" in text
 
 
 def test_e_turning_in_idle_switches_the_coherence_at_e_s_own_rate():
@@ -161,6 +183,73 @@ def test_a_turn_from_the_gates_alone_cannot_be_clocked():
     assert m["verdicts"]["switch"] == "ALWAYS HIDDEN: E hides the coherence at every delay"
     assert m["verdicts"]["clock"].startswith("CANNOT: E turns by")
     assert m["descriptive"]["ghz_turn"] == pytest.approx(90, abs=3)
+    assert not m["flags"] and m["verdicts"]["counted"]  # R turns: the waits ran, so a still E is a finding
+    assert m["control"]["f_khz"] == pytest.approx(-147, abs=10)
+
+
+def test_waits_that_do_not_run_look_like_a_still_e_and_block_the_verdict():
+    names, counts = _run(rate=3.36, ghz_turn=90.0, waits=False)
+    lines, m = C.analyze_counts(names, counts)
+    assert m["verdicts"]["switch"].startswith("ALWAYS HIDDEN")  # what a still E would give too
+    assert any(f.startswith("waits:") for f in m["flags"]) and not m["verdicts"]["counted"]
+    assert lines[-1].startswith("NO VERDICT: waits")
+
+
+def test_partly_everywhere_is_not_switched():
+    names, counts = _run(rate=0.0, ghz_turn=45.0)
+    _, m = C.analyze_counts(names, counts)
+    assert all(m["delays"][n]["verdict"].startswith("PARTLY") for n in C.DELAYS)
+    assert m["verdicts"]["switch"].startswith("NOT SWITCHED")
+
+
+def test_too_fast_a_turn_is_unreadable():
+    names, counts = _run(rate=40.0, ghz_turn=0.0, shots=1500)  # 160 deg between neighbouring delays
+    _, m = C.analyze_counts(names, counts)
+    assert not m["turn"]["ramsey"]["ok"] and m["verdicts"]["clock"].startswith("CANNOT: E's turn")
+
+
+def test_a_half_with_no_coherence_stops_rule_3():
+    names, counts = _run(rate=3.36, ghz_turn=88.0, shots=1500)
+    flat = {format(i, "07b"): 1500 // 128 for i in range(128)}  # every string alike: no coherence anywhere
+    counts = [flat if name.startswith("clock-n32-p") else c for name, c in zip(names, counts, strict=True)]
+    _, m = C.analyze_counts(names, counts)
+    assert m["verdicts"]["clock"].startswith("CANNOT: an E half shows no coherence")
+
+
+def _set_bit(counts: dict[str, int], bit: int, value: int, share: float, seed: int) -> dict[str, int]:
+    """Counts with classical bit `bit` forced to value in about share of the shots."""
+    rng = random.Random(seed)
+    out: dict[str, int] = {}
+    for k, v in counts.items():
+        key = k.replace(" ", "").zfill(7)
+        for _ in range(v):
+            kk = key
+            if rng.random() < share:
+                kk = key[:6 - bit] + str(value) + key[7 - bit:]
+            out[kk] = out.get(kk, 0) + 1
+    return out
+
+
+def test_readout_flags():
+    names, counts = _run(rate=3.36, ghz_turn=88.0, shots=1500)
+    q_bit = LD.ROLES.index("Q")
+    bad_q = [_set_bit(c, q_bit, 0, 0.3, i) if name.startswith("clock-readout-1") else c
+             for i, (name, c) in enumerate(zip(names, counts, strict=True))]
+    _, m = C.analyze_counts(names, bad_q)
+    assert any(f.startswith("readout: Q's") for f in m["flags"]) and not m["verdicts"]["counted"]
+    bad_e = [_set_bit(c, LD.E_BIT, 1, 0.4, i) if name == "clock-readout-0b" else c
+             for i, (name, c) in enumerate(zip(names, counts, strict=True))]
+    _, m = C.analyze_counts(names, bad_e)
+    assert any(f.startswith("E's readout in pair 'b'") for f in m["flags"])
+
+
+def test_a_provider_with_smaller_batches_is_refused():
+    from qlab.backends import BackendTarget, TargetError
+
+    t = BackendTarget("aer", AerSimulator(), is_hardware=False, max_circuits=3)
+    with pytest.raises(TargetError, match="at most 3 circuits per batch"):
+        t.run(C.plan()[:8], 16, max_batch=C.BATCH)
+    assert len(t.run(C.plan()[:2], 16, max_batch=C.BATCH).results) == 2
 
 
 def test_two_clocks():
