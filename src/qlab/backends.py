@@ -319,13 +319,21 @@ class IBMTarget:
         sampler = SamplerV2(mode=self.backend)
         sampler.options.dynamical_decoupling.enable = True
         sampler.options.environment.job_tags = ["qlab", *tags]
-        job = sampler.run(isa, shots=shots)
+        try:
+            job = sampler.run(isa, shots=shots)
+        except Exception as exc:
+            raise TargetError(f"IBM submission to {self.backend.name}: {type(exc).__name__}: {exc}") from exc
+        job_id = job.job_id()
         if on_submit:
-            on_submit(job.job_id())
-        pub_results = job.result()
+            on_submit(job_id)
+        try:
+            pub_results = job.result()
+        except Exception as exc:
+            raise TargetError(f"IBM job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}"
+                              f"; fetch later with --job-id {job_id}") from exc
         return Execution(
             self.spec, self.backend.name, True,
-            _bitarray_results(pub_results, circuits, memory), [job.job_id()],
+            _bitarray_results(pub_results, circuits, memory), [job_id],
             quantum_seconds=_job_usage(job),
         )
 
