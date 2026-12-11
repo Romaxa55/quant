@@ -6,8 +6,9 @@ uv run python scripts/fdnc_run8_check.py [copies]
 2. The sign theorem's premise (one_sided_faults): no single Pauli on M flips an outcome, none on A flips X_B, none
    on B flips Z_A — for every circuit with k <= 4 and the first copies with k = 8.
 3. The files QI gets (this code's transpile with QI's Tuna-9 target, then cQASM): each stretch between barriers is
-   the operator of the code's circuit on A, M, B; every wait is there with its length; M is measured k times in
-   fx-gate-mid and fx-mid and never mid-circuit in fx-gate and fx-idle.
+   the operator of the code's circuit on A, M, B (in a stretch with measurements: the same qubits measured, and the
+   rest the same operator); every wait is there with its length; M is measured k times in fx-gate-mid and fx-mid and
+   never mid-circuit in fx-gate and fx-idle; CZ(A,M) and CZ(M,B) k times with the CX, never without.
 """
 
 import sys
@@ -72,20 +73,26 @@ def main() -> None:
             bad_seg += 1
             continue
         for x, y in zip(mine, theirs, strict=True):
-            if any(i.operation.name == "measure" for i in x + y):
-                continue
-            ops_x = [i for i in x if i.operation.name != "delay"]
-            ops_y = [i for i in y if i.operation.name != "delay"]
-            if not segment_operator(qc, ops_x).equiv(segment_operator(out, ops_y)):
+            # a stretch with measurements: the same qubits measured, the rest (M's H before its measurement, and in
+            # the last stretch B's H) the same operator
+            meas_x = sorted(qc.find_bit(i.qubits[0]).index for i in x if i.operation.name == "measure")
+            meas_y = sorted(out.find_bit(i.qubits[0]).index for i in y if i.operation.name == "measure")
+            ops_x = [i for i in x if i.operation.name not in ("delay", "measure")]
+            ops_y = [i for i in y if i.operation.name not in ("delay", "measure")]
+            if meas_x != meas_y or not segment_operator(qc, ops_x).equiv(segment_operator(out, ops_y)):
                 bad_seg += 1
                 break
         bad_wait += [w for seg in mine for w in waits(qc, seg)] != [w for seg in theirs for w in waits(out, seg)]
         text = files[s.name]
         k = s.rounds
+        count = {"wait(40) q[2]": text.count("wait(40) q[2]"), "wait(10) q[2]": text.count("wait(10) q[2]"),
+                 "measure q[2]": text.count("= measure q[2]"),
+                 "CZ A-M": text.count("CZ q[4], q[2]") + text.count("CZ q[2], q[4]"),
+                 "CZ M-B": text.count("CZ q[2], q[5]") + text.count("CZ q[5], q[2]")}
         want = {"wait(40) q[2]": 0 if s.mid_measured else k, "wait(10) q[2]": 0 if s.gates else k,
-                "= measure q[2]": k if s.mid_measured else 0, "CZ q[4], q[2]": k if s.gates else 0,
-                "CZ q[2], q[5]": k if s.gates else 0}
-        bad_file += any(text.count(key) != n for key, n in want.items())
+                "measure q[2]": k if s.mid_measured else 0, "CZ A-M": k if s.gates else 0,
+                "CZ M-B": k if s.gates else 0}
+        bad_file += count != want
     print(f"3. QI files: {len(fx)} circuits; a stretch between barriers differs from the code's in {bad_seg}, the "
           f"waits differ in {bad_wait}, the counts of waits, CZ or M's measurements differ in {bad_file}")
 

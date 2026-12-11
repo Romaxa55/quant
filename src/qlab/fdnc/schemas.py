@@ -25,8 +25,8 @@ Op = tuple
 WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
 
 # Run 8 (docs/kalai/run-8.md): untwirled copies, A=|0>, with or without the CX, with M measured or waiting instead.
-# B gets X every round (an echo: B waits in an X eigenstate). Without the measurement M gets X at the start of a
-# round by a pattern fixed per copy, so that it is in |1> about half the rounds, as when it is measured.
+# fx-gate-mid is mediated-barrier. Where M is not measured its state follows a pattern fixed per copy (Setting.pattern);
+# where there is no CX, B gets the X that CX(M,B) would give it, so B's echo is distributed alike in all four.
 FACTORIAL = ("fx-gate-mid", "fx-mid", "fx-gate", "fx-idle")
 MEAS_CYCLES = 40  # 800 ns: as long as a mid-circuit measurement on Tuna-9 (docs/tuna9-notes.md, step 5 of whisper)
 GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A,M) and CX(M,B); an estimate)
@@ -90,14 +90,16 @@ class Setting:
         return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid")
 
     @property
-    def m_flips(self) -> tuple[int, ...]:
-        """Run 8 without M's measurement: 1 where M gets X at the start of the round. M is in |0> in round 1 (as when
-        it is measured: it starts there) and then in |0> or |1> at random, fixed per copy by its name."""
-        if not self.factorial or self.mid_measured:
-            return (0,) * self.rounds
-        rng = random.Random(f"fdnc-fx:{self.name}")
-        state = [0] + [rng.randrange(2) for _ in range(self.rounds - 1)]
-        return tuple([0] + [state[i] ^ state[i - 1] for i in range(1, self.rounds)])
+    def pattern(self) -> tuple[int, ...]:
+        """Run 8, fx-mid, fx-gate, fx-idle: M's state in each round as it would be if M were measured: |0> in round 1
+        (M starts there), then |0> or |1> at random. One pattern per k, preparation and copy number, shared by those
+        three families (copy t of each gets the same). fx-gate and fx-idle put M in that state by X at the start of a
+        round; fx-mid and fx-idle give B the X that CX(M,B) gives it when M is in |1> (B's echo as with the CX).
+        fx-gate-mid has none: there M's state is the outcome of its last measurement, different in every shot."""
+        if not self.factorial or self.variant == "fx-gate-mid":
+            return ()
+        rng = random.Random(f"fdnc-fx:k{self.rounds}-{self.sa}{self.sb}-t{self.instance}")
+        return (0, *(rng.randrange(2) for _ in range(self.rounds - 1)))
 
     @property
     def n_mid(self) -> int:
@@ -277,12 +279,15 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
     o.append(("barrier", a, m, b))
     rng = random.Random(s.twirl_seed) if s.variant in ("twirled", "probe") else None
     window_a = "XY" if s.variant == "probe" else s.window_a  # same draws as "IZ": I -> X, Z -> Y
-    flips = s.m_flips
+    pat = s.pattern
     for i in range(s.rounds):
         if s.factorial:
-            if flips[i]:
-                o.append(("x", m))  # M's state for this round when it is not measured
-            o.append(("x", b))  # echo: B waits in an X eigenstate, X turns the sign of the phase it gathers
+            if pat and not s.mid_measured and pat[i] != (pat[i - 1] if i else 0):
+                o.append(("x", m))  # fx-gate, fx-idle: M in the pattern's state for this round
+            if pat and not s.gates and pat[i]:
+                # fx-mid, fx-idle: the X that CX(M,B) gives B when M is in |1>. B waits in an X eigenstate, so it
+                # changes nothing but the sign of the phase B gathers: the same echo as in the families with CX
+                o.append(("x", b))
             o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", m, GATE_FILL)]
             o.append(("barrier", a, m, b))
             o += [("mid", m, i)] if s.mid_measured else [("wait", m, MEAS_CYCLES)]

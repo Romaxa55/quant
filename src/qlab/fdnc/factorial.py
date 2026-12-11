@@ -1,7 +1,8 @@
-"""Run 8 (docs/kalai/run-8.md): what the joint part of the untwirled copies needs. Four families of identical-in-kind
-copies, A=|0>, B echoed by X every round: with or without CX(A,M) and CX(M,B), with M measured or waiting as long
-instead. lam of each family; lam of the full round split into four parts (idle, what M's measurement adds, what the
-CX add, what they add only together); and, where M is measured, how much of lam M's own record accounts for."""
+"""Run 8 (docs/kalai/run-8.md): what the joint part of the untwirled copies needs. Four families of copies, A=|0>:
+with or without CX(A,M) and CX(M,B), with M measured or waiting as long instead (Setting.pattern keeps M's state and
+B's echo distributed alike). lam of each family; lam of the full round split into four parts (idle, what M's
+measurement adds, what the CX add, what they add only together); and, where M is measured, lam given a linear model
+of M's own record."""
 
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ PARTS = (
 PART_SIGMA = 3.0  # a part names a source in the verdict from this many sigma (four parts are read)
 RECORD_READ_SIGMA = 3.0  # the record's share of lam is read only when that lam itself is this clear
 CARRIED_SHARE = 0.5  # M's record "carries" lam if removing what it predicts takes away more than this share
+IDENTICAL = "fx-gate-mid"  # the one family of identical copies: drift between circuits is checked on it
 LAG_SIGMA = 3.0  # outcomes correlated across consecutive shots beyond this: bursts or fast drift, the family blocked
 
 
@@ -54,22 +56,39 @@ def _bounds(value: float, se: float, dof: float) -> tuple[str, str, str]:
     return lo, hi, outcome
 
 
+def _echo_count(mm: np.ndarray) -> np.ndarray:
+    """Per shot, B's net count of unrefocused windows in fx-gate-mid: CX(M,B) gives B an X (an echo) in round j when M
+    is in |1>, i.e. when M's outcome in round j - 1 was 1 (never in round 1). The phase B gathers in round i's window
+    turns sign with every echo after it, so a phase per window adds up to (this count) x (that phase)."""
+    k = mm.shape[1]
+    echo = np.zeros_like(mm, dtype=np.int64)
+    echo[:, 1:] = mm[:, :k - 1]
+    after = np.cumsum(echo[:, ::-1], axis=1)[:, ::-1] - echo  # echoes in rounds after i
+    return (1 - 2 * (after % 2)).sum(axis=1)
+
+
 def _record_design(mm: np.ndarray) -> np.ndarray:
-    """M's record as regressors: a constant, every outcome, every product of consecutive outcomes."""
+    """A linear model of M's record: a constant, every outcome, every product of consecutive outcomes, and one column
+    per value of B's net echo count (_echo_count; the main known path from M's record to x_B, through B's phase).
+    Columns may be collinear: _given_record counts the rank."""
     k = mm.shape[1]
     cols = [np.ones(len(mm))] + [mm[:, i] for i in range(k)] + [mm[:, i] * mm[:, i + 1] for i in range(k - 1)]
+    e = _echo_count(mm.astype(np.int64))
+    cols += [(e == v).astype(np.float64) for v in np.unique(e)[1:]]
     return np.column_stack(cols).astype(np.float64)
 
 
 def _given_record(z: np.ndarray, x: np.ndarray, mm: np.ndarray) -> tuple[float, float]:
     """(raw, given M's record) covariance of z and x in one circuit, both / (<z><x>). Given the record: z and x each
-    regressed on _record_design (least squares), covariance of the residuals with n - p in the denominator."""
+    regressed on _record_design (least squares), covariance of the residuals with n - rank in the denominator. This
+    removes a common cause through what the model of the record predicts (A and B flipping apart, each depending on
+    M); a joint event that is merely likelier with some record stays."""
     zx = z.mean() * x.mean()
     raw = float(np.cov(z, x)[0, 1]) / zx
     d = _record_design(mm.astype(np.float64))
     rz = z - d @ np.linalg.lstsq(d, z, rcond=None)[0]
     rx = x - d @ np.linalg.lstsq(d, x, rcond=None)[0]
-    return raw, float(rz @ rx) / (len(z) - d.shape[1]) / zx
+    return raw, float(rz @ rx) / (len(z) - np.linalg.matrix_rank(d)) / zx
 
 
 def _longest_run(mm: np.ndarray) -> np.ndarray:
@@ -115,26 +134,40 @@ def _stuck_split(z: np.ndarray, x: np.ndarray, mm: np.ndarray) -> tuple[float, f
     return tuple(out)
 
 
-def _record_memory(mms: Sequence[np.ndarray]) -> dict[str, tuple[float, float]]:
-    """P(1|1) - P(1|0) and P(1|11) - P(1|01) of consecutive outcomes of M (pooled over rounds), with 1-sigma errors.
-    Both are 0 under any Pauli noise: M enters every measurement in a computational state."""
+def _memory_one(mm: np.ndarray) -> dict[str, tuple[float, float]]:
+    """P(1|1) - P(1|0) and P(1|11) - P(1|01) in one array of records, with binomial 1-sigma errors."""
     out = {}
-    mm = np.vstack(mms).astype(np.int8)
+    pairs = []
     if mm.shape[1] >= 2:
         prev, nxt = mm[:, :-1].ravel(), mm[:, 1:].ravel()
-        a1, a0 = nxt[prev == 1].mean(), nxt[prev == 0].mean()
-        out["first"] = (float(a1 - a0), math.sqrt(a1 * (1 - a1) / (prev == 1).sum() + a0 * (1 - a0) / (prev == 0).sum()))
+        pairs.append(("first", nxt, prev == 1, prev == 0))
     if mm.shape[1] >= 3:
         p2, p1, nx = mm[:, :-2].ravel(), mm[:, 1:-1].ravel(), mm[:, 2:].ravel()
-        s11, s01 = (p2 == 1) & (p1 == 1), (p2 == 0) & (p1 == 1)
-        c11, c01 = nx[s11].mean(), nx[s01].mean()
-        out["second"] = (float(c11 - c01), math.sqrt(c11 * (1 - c11) / s11.sum() + c01 * (1 - c01) / s01.sum()))
+        pairs.append(("second", nx, (p2 == 1) & (p1 == 1), (p2 == 0) & (p1 == 1)))
+    for key, nxt, one, zero in pairs:
+        a1, a0 = nxt[one].mean(), nxt[zero].mean()
+        out[key] = (float(a1 - a0), math.sqrt(a1 * (1 - a1) / one.sum() + a0 * (1 - a0) / zero.sum()))
+    return out
+
+
+def _record_memory(mms: Sequence[np.ndarray]) -> dict[str, tuple[float, float]]:
+    """_memory_one of each circuit, then the mean over circuits with its error from their spread (pooling circuits
+    would turn differences of P(1) between them into memory); one circuit: its binomial error. Both are 0 under any
+    Pauli noise: M enters every measurement in a computational state."""
+    per = [_memory_one(np.asarray(mm).astype(np.int8)) for mm in mms]
+    if len(per) == 1:
+        return per[0]
+    out = {}
+    for key in per[0] if per else ():
+        vals = np.array([p[key][0] for p in per])
+        out[key] = (float(vals.mean()), float(vals.std(ddof=1) / math.sqrt(len(vals))))
     return out
 
 
 def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], variant: str, ks: Sequence[int],
-                  lines: list[str], metrics: dict) -> None:
-    """Secondary (docs/kalai/run-8.md): lam with and without what M's record predicts, and the record's memory."""
+                  weight_se: dict[int, float], lines: list[str], metrics: dict) -> None:
+    """Secondary (docs/kalai/run-8.md): lam with and without what the linear model of M's record predicts, the
+    record's memory and the shots where M looks stuck. weight_se: the family's shot-noise errors (fixed weights)."""
     label = LABELS[variant]
     by_cell: dict[tuple[int, int, int], dict[int, tuple[float, float]]] = {}
     mms: dict[int, list[np.ndarray]] = {k: [] for k in ks}
@@ -144,46 +177,48 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
         z, x = _zx(s, arr, "B")
         by_cell.setdefault((s.rounds, s.sa, s.sb), {})[s.instance] = _given_record(z, x, arr[:, :s.n_mid])
         mms[s.rounds].append(arr[:, :s.n_mid])
-    y_raw, y_given, y_diff, se_raw, se_given, se_diff, sizes = {}, {}, {}, {}, {}, {}, {}
+    series = {name: ({}, {}) for name in ("raw", "given", "diff", "test")}  # name -> (y_k, se_k)
+    sizes = {}
     for k in ks:
         cells = [c for key, c in by_cell.items() if key[0] == k]
         ts = sorted(set.intersection(*(set(c) for c in cells)))
         # copy t of every preparation together, as the jackknife of the mixture leaves copy numbers out
         pooled = np.array([np.mean([c[t] for c in cells], axis=0) for t in ts])  # copies x (raw, given)
-        diff, n = pooled[:, 1] - pooled[:, 0], len(ts)
-        y_raw[k], y_given[k], y_diff[k] = (float(pooled[:, 0].mean()), float(pooled[:, 1].mean()),
-                                           float(diff.mean()))
-        se_raw[k], se_given[k], se_diff[k] = (float(pooled[:, 0].std(ddof=1) / math.sqrt(n)),
-                                              float(pooled[:, 1].std(ddof=1) / math.sqrt(n)),
-                                              float(diff.std(ddof=1) / math.sqrt(n)))
-        sizes[k] = n
-    raw = _fit_fixed(ks, y_raw, se_raw, se_raw)
-    given = _fit_fixed(ks, y_given, se_given, se_raw)
-    dfit = _fit_fixed(ks, y_diff, se_diff, se_raw)
-    nu = _slope_dof(ks, se_diff, se_raw, sizes)
-    lo, hi, outcome = _bounds(dfit.slope, dfit.slope_se, nu)
-    raw_sig = _t_sig(raw.slope, raw.slope_se, _slope_dof(ks, se_raw, se_raw, sizes))
+        cols = {"raw": pooled[:, 0], "given": pooled[:, 1], "diff": pooled[:, 1] - pooled[:, 0],
+                "test": pooled[:, 1] - (1 - CARRIED_SHARE) * pooled[:, 0]}
+        for name, col in cols.items():
+            series[name][0][k] = float(col.mean())
+            series[name][1][k] = float(col.std(ddof=1) / math.sqrt(len(col)))
+        sizes[k] = len(ts)
+    fits = {name: _fit_fixed(ks, y, se, weight_se) for name, (y, se) in series.items()}
+    dofs = {name: _slope_dof(ks, se, weight_se, sizes) for name, (_, se) in series.items()}
+    raw, given, dfit, test = fits["raw"], fits["given"], fits["diff"], fits["test"]
+    lo, hi, outcome = _bounds(dfit.slope, dfit.slope_se, dofs["diff"])
+    tlo, thi, _ = _bounds(test.slope, test.slope_se, dofs["test"])
+    raw_sig = _t_sig(raw.slope, raw.slope_se, dofs["raw"])
+    share = f"{1 - CARRIED_SHARE:.0%}"
     if not (math.isfinite(raw_sig) and raw_sig >= RECORD_READ_SIGMA):
         reading = (f"not read: the per-circuit lam without the record is {_sigma(raw_sig, '+')} sigma "
                    f"(needs >= {RECORD_READ_SIGMA:g})")
-    elif float(hi) < -CARRIED_SHARE * raw.slope:
-        reading = f"M's record carries more than {CARRIED_SHARE:.0%} of lam"
-    elif float(lo) > -CARRIED_SHARE * raw.slope:
-        reading = f"M's record carries less than {CARRIED_SHARE:.0%} of lam"
+    elif float(thi) < 0:
+        reading = f"given the record less than {share} of lam is left: the model of the record predicts most of it"
+    elif float(tlo) > 0:
+        reading = f"given the record more than {share} of lam is left: the model of the record predicts less than half"
     else:
         reading = "not resolved"
-    mem = _record_memory(mms[max(ks)]) if mms[max(ks)] else {}
-    lines.append(f"  {label}: per-circuit lam {raw.slope:+.5f} +- {raw.slope_se:.5f}, given M's record "
+    lines.append(f"  {label}: per-circuit lam {raw.slope:+.5f} +- {raw.slope_se:.5f}, given the model of M's record "
                  f"{given.slope:+.5f} +- {given.slope_se:.5f} (1 sigma); given minus raw {dfit.slope:+.5f}, 95% "
-                 f"[{lo}, {hi}] ({nu:.0f} dof) -> {reading}")
-    if mem:
-        lines.append(f"      M's record at k={max(ks)}: P(1|1)-P(1|0) = "
-                     + "  ".join(f"{name} {v:+.4f} +- {e:.4f}" for name, (v, e) in mem.items())
-                     + " (1 sigma; 0 under any Pauli noise)")
+                 f"[{lo}, {hi}] ({dofs['diff']:.0f} dof); given - {1 - CARRIED_SHARE:g} raw {test.slope:+.5f}, 95% "
+                 f"[{tlo}, {thi}] -> {reading}")
     kmax = max(ks)
+    mem = _record_memory(mms[kmax]) if mms[kmax] else {}
+    if mem:
+        lines.append(f"      M's record at k={kmax}: P(1|1)-P(1|0) and P(1|11)-P(1|01) = "
+                     + "  ".join(f"{name} {v:+.4f} +- {e:.4f}" for name, (v, e) in mem.items())
+                     + " (1 sigma, spread of circuits; 0 under any Pauli noise)")
     split = np.array([_stuck_split(*_zx(s, arr, "B"), arr[:, :s.n_mid]) for s, arr in zip(settings, bits, strict=True)
                       if s.variant == variant and s.rounds == kmax])
-    good = np.isfinite(split).all(axis=1)
+    good = np.isfinite(split).all(axis=1) if len(split) else np.zeros(0, bool)
     stuck = {}
     if good.sum() >= 2:
         sp = split[good]
@@ -195,10 +230,12 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
                      f"(independent outcomes {stuck['share_iid']:.4f}); cov/<zx> there {stuck['cov_stuck']:+.4f}, "
                      f"in the rest {stuck['cov_rest']:+.4f}, difference {stuck['diff']:+.4f} +- {stuck['diff_se']:.4f}"
                      " (1 sigma, spread of circuits)")
-    metrics.setdefault("record", {})[variant] = {"stuck": stuck,
+    metrics.setdefault("record", {})[variant] = {
         "lam_raw": raw.slope, "lam_raw_se": raw.slope_se, "lam_given": given.slope, "lam_given_se": given.slope_se,
-        "diff": dfit.slope, "diff_se": dfit.slope_se, "diff_dof": nu, "lower95": float(lo), "upper95": float(hi),
-        "outcome": outcome, "reading": reading, "y_raw": y_raw, "y_given": y_given, "memory_kmax": mem}
+        "diff": dfit.slope, "diff_se": dfit.slope_se, "diff_dof": dofs["diff"], "lower95": float(lo),
+        "upper95": float(hi), "outcome": outcome, "test": test.slope, "test_se": test.slope_se,
+        "test_lower95": float(tlo), "test_upper95": float(thi), "reading": reading, "y_raw": series["raw"][0],
+        "y_given": series["given"][0], "memory_kmax": mem, "stuck": stuck}
 
 
 def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Sequence[int],
@@ -220,8 +257,9 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
         raise ValueError("the four families must have the same k")
 
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
-             "Run 8: where the joint part of the untwirled copies comes from. A=|0>, B echoed by X every round; "
-             "with or without CX(A,M), CX(M,B); M measured, or waiting as long (wait 40 cycles = 800 ns).",
+             "Run 8: where the joint part of the untwirled copies comes from. A=|0>; with or without CX(A,M), "
+             "CX(M,B); M measured, or waiting as long (wait 40 cycles = 800 ns); where M is not measured its state, "
+             "and where there is no CX B's echo, follow a pattern per copy.",
              "lam = joint flip weight per round: covariance of the mixture of a family's copies, slope over k >= 1, "
              "error from the spread between copies (jackknife).",
              f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]
@@ -266,7 +304,8 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
                      + "  ".join(f"k={k}: {cur.zx[k]:.3f}" for k in sorted(cur.zx)))
         lines.append("    per preparation " + "  ".join(f"{key}: {val:+.5f}" for key, (val, _) in per.items())
                      + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f}"
-                     f"   drift between circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
+                     f"   {'drift' if v == IDENTICAL else 'spread of the copies (they differ by pattern)'} between "
+                     f"circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
         if dropped:
             lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
         if cur.fit.dof > 0 and cur.fit.p < P_FLAG:
@@ -276,11 +315,13 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
         if lag_se > 0 and abs(lag) > LAG_SIGMA * lag_se:
             blocked[v].append(f"outcomes correlate across consecutive shots ({_sigma(lag / lag_se, '+')} sigma): "
                               "bursts or drift faster than the window")
-        if not math.isfinite(dsig):
-            blocked[v].append("drift between circuits could not be computed")
-        elif abs(dsig) > 3 and abs(d.slope) > DRIFT_RELEVANT * cur.lam_se:
-            blocked[v].append(f"copies drift together between circuits ({_sigma(dsig, '+')} sigma, {d.slope:+.5f} "
-                              f"per round, more than {DRIFT_RELEVANT} of lam's error)")
+        if v == IDENTICAL:  # identical copies: their means differ only by drift (and shot noise)
+            if not math.isfinite(dsig):
+                flags.append("drift between circuits could not be computed (CX + M measured, identical copies)")
+            elif abs(dsig) > 3 and abs(d.slope) > DRIFT_RELEVANT * cur.lam_se:
+                flags.append(f"identical copies (CX + M measured) drift together between circuits "
+                             f"({_sigma(dsig, '+')} sigma, {d.slope:+.5f} per round, more than {DRIFT_RELEVANT} of "
+                             "their lam's error): the order is shuffled, so such drift enters every family")
         if not (math.isfinite(cur.lam) and math.isfinite(cur.lam_se) and cur.lam_se > 0):
             blocked[v].append("lam or its error is not a number, or the error is 0")
         metrics[v] = {"lam": cur.lam, "lam_se": cur.lam_se, "lam_dof": cur.dof, "fit": asdict(cur.fit),
@@ -321,11 +362,12 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
     lines.append(_verdict(curves, parts, flags, blocked))
     metrics["verdict"] = lines[-1]
 
-    lines.append("Secondary: how much of lam M's own record accounts for (z_A and x_B regressed on M's outcomes and "
-                 "on products of consecutive outcomes, per circuit; k >= 1, no k=0):")
+    lines.append("Secondary: lam given a linear model of M's record (z_A and x_B regressed, per circuit, on M's "
+                 "outcomes, products of consecutive outcomes and B's net echo count; k >= 1, no k=0):")
     for v in FACTORIAL:
-        if Setting(v, 1).mid_measured:
-            _record_lines(settings, bits, v, [k for k in ks if k >= 1], lines, metrics)
+        if Setting(v, 1).mid_measured and v in curves:
+            pos = [k for k in ks if k >= 1]
+            _record_lines(settings, bits, v, pos, {k: curves[v].shot_se[k] for k in pos}, lines, metrics)
     metrics.update(flags=flags)
     return Result(lines, metrics)
 

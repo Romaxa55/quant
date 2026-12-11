@@ -229,8 +229,10 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     if factorial:
         extra["witness"] = (f"run 8: {factorial} untwirled copies per k and preparation of fx-gate-mid, fx-mid, "
                             "fx-gate, fx-idle (with or without CX(A,M), CX(M,B); M measured or waiting "
-                            f"{F.MEAS_CYCLES} cycles), B echoed by X every round; spam copies; no direct gate")
-        extra["factorial"] = {"copies": factorial, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL}
+                            f"{F.MEAS_CYCLES} cycles; M's state and B's echo by a pattern per copy where M is not "
+                            "measured or there is no CX); spam copies; no direct gate")
+        extra["factorial"] = {"copies": factorial, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
+                              "patterns": {s.name: "".join(map(str, s.pattern)) for s in settings if s.pattern}}
     title = ("where the joint part comes from: CX and M's measurement, each on or off" if factorial
              else "mediated CNOT with and without a barrier before M's measurement" if mid_barrier
              else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only

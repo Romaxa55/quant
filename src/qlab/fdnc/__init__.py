@@ -46,10 +46,11 @@ Variants:
     probe      a twirled "-iz" instance (window_a="IZ") with A's window Pauli I -> X, Z -> Y and nothing else changed:
                A waits for each of M's measurements in |1>. With its instance it measures how B's error in M's window
                depends on A's state (probe.py, docs/kalai/run-7c.md); its Paulis follow from the instance's name
-    fx-*       run 8 (docs/kalai/run-8.md, plan_factorial, factorial.py): untwirled copies, A=|0>, B echoed by X
-               every round, with or without CX(A,M), CX(M,B) (fx-gate*, fx-mid / fx-idle) and with M measured or
-               waiting as long instead (fx-*mid / fx-gate, fx-idle); where M waits, a pattern fixed per copy puts it
-               in |1> about half the rounds. lam of the full round is split into idle, measurement, gates, together
+    fx-*       run 8 (docs/kalai/run-8.md, plan_factorial, factorial.py): untwirled copies, A=|0>, with or without
+               CX(A,M), CX(M,B) (fx-gate*, fx-mid / fx-idle) and with M measured or waiting as long instead (fx-*mid /
+               fx-gate, fx-idle); fx-gate-mid is mediated-barrier. Setting.pattern, fixed per copy, gives M its state
+               where it is not measured and B the X that CX(M,B) would give it where there is no CX. lam of the full
+               round is split into idle, measurement, gates, together
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -89,14 +90,17 @@ from qlab.fdnc.data import (
 )
 from qlab.fdnc.factorial import (
     CARRIED_SHARE,
+    IDENTICAL,
     LABELS,
     PART_SIGMA,
     PARTS,
     _analyze_factorial,
+    _echo_count,
     _given_record,
     _longest_run,
     _longest_run_iid,
     _record_design,
+    _memory_one,
     _record_memory,
     _stuck_split,
     stuck_run,

@@ -72,7 +72,7 @@ def _build(args) -> X.Experiment:
             return X.whisper(args.message, _decoder(args.decoder) if args.decoder else None)
         case "fdnc":
             if args.copies is not None and not args.twirl:
-                raise ValueError("--copies goes with --twirl")
+                raise ValueError("--copies goes with --twirl (--factorial N sets its own copies)")
             return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
                           args.phase_robust_bell, args.mid_barrier, args.mid_only, args.twirl or 0,
                           16 if args.copies is None else args.copies, args.twirl_window_a, args.probe or 0,

@@ -41,38 +41,47 @@ def test_name_needs_a_copy_number():
         F.setting_from_name("fdnc-fx-gate-k2-0+")
 
 
-def test_m_pattern():
-    for v in ("fx-gate-mid", "fx-mid"):
-        assert F.Setting(v, 8, 0, 0, instance=3).m_flips == (0,) * 8  # measured: M's state comes from its outcome
-    pats = [F.Setting("fx-idle", 8, 0, 0, instance=t).m_flips for t in range(8)]
+def test_pattern():
+    assert F.Setting("fx-gate-mid", 8, 0, 0, instance=3).pattern == ()  # M's state: its last outcome, per shot
+    pats = [F.Setting("fx-idle", 8, 0, 0, instance=t).pattern for t in range(8)]
     assert all(p[0] == 0 and len(p) == 8 for p in pats)  # M starts in |0>, as when it is measured
     assert len(set(pats)) > 1  # fixed per copy, different between copies
-    assert pats == [F.Setting("fx-idle", 8, 0, 0, instance=t).m_flips for t in range(8)]
-    # over many copies M is in |1> about half of rounds 2..8
-    states = []
-    for t in range(400):
-        flips = F.Setting("fx-gate", 8, 0, 1, instance=t).m_flips
-        states += list(np.cumsum(flips)[1:] % 2)
-    assert abs(np.mean(states) - 0.5) < 0.03
+    for t in range(8):  # copy t of the three families shares one pattern
+        assert F.Setting("fx-mid", 8, 0, 0, instance=t).pattern == F.Setting("fx-gate", 8, 0, 0, instance=t).pattern \
+            == pats[t]
+    states = [v for t in range(400) for v in F.Setting("fx-gate", 8, 0, 1, instance=t).pattern[1:]]
+    assert abs(np.mean(states) - 0.5) < 0.03  # M in |1> about half of rounds 2..8
 
 
 def test_round_ops():
     a, m, b = TRIPLE
+    base = F.build_ops(F.Setting("mediated-barrier", 3, 0, 1), TRIPLE)
+    assert F.build_ops(F.Setting("fx-gate-mid", 3, 0, 1, instance=2), TRIPLE) == base  # the 7c copies themselves
     for v in F.FACTORIAL:
         s = F.Setting(v, 3, 0, 1, instance=2)
         ops = F.build_ops(s, TRIPLE)
-        assert ops.count(("x", b)) == 3 + 1  # the echo every round, and B's preparation in |->
+        pat = s.pattern
         assert sum(op[0] == "cx" for op in ops) == (6 if s.gates else 0)
         assert sum(op[0] == "mid" for op in ops) == (3 if s.mid_measured else 0)
         waits = [op for op in ops if op[0] == "wait"]
         assert all(op[1] == m for op in waits)
         assert sorted(op[2] for op in waits) == sorted(([] if s.gates else [F.GATE_FILL] * 3)
                                                        + ([] if s.mid_measured else [F.MEAS_CYCLES] * 3))
-        assert sum(op == ("x", m) for op in ops) == sum(s.m_flips)
+        m_x = sum(op == ("x", m) for op in ops)
+        assert m_x == (0 if s.mid_measured else sum(pat[i] != (pat[i - 1] if i else 0) for i in range(3)))
+        b_x = sum(op == ("x", b) for op in ops) - 1  # B's preparation in |-> is one X
+        assert b_x == (0 if s.gates else sum(pat))  # without CX: the X that CX(M,B) gives B when M is in |1>
         assert ops[-2:] == [("mz", a, s.n_mid), ("mx", b, s.n_mid + 1)]
         assert s.n_clbits == s.n_mid + 2
-        qc = F.circuit(s, TRIPLE)
-        assert qc.count_ops().get("delay", 0) == len(waits)
+        assert F.circuit(s, TRIPLE).count_ops().get("delay", 0) == len(waits)
+
+
+def test_echo_count():
+    mm = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 1]])
+    # echoes come in rounds 2.. from the previous outcome; window i's sign flips with every later echo
+    # [0,0,0]: no echo -> +3; [1,0,0]: echo in round 2 -> windows: -1, +1, +1 -> +1; [0,1,0]: echo in round 3 -> -1,-1,+1
+    # [1,1,1]: echoes in rounds 2, 3 -> window 1: +1 (two), window 2: -1, window 3: +1 -> +1
+    assert F._echo_count(mm).tolist() == [3, 1, -1, 1]
 
 
 def test_noiseless_outcomes_are_the_prepared_ones():
@@ -162,4 +171,28 @@ def test_stuck_split():
     z, x = np.where(joint, -1.0, 1.0), np.where(joint, -1.0, 1.0)
     share, iid, cov_stuck, cov_rest = F._stuck_split(z, x, mm)
     assert share > iid + 0.005 and cov_stuck > 10 * max(cov_rest, 1e-4)
-    assert abs(F._longest_run_iid(8, 0.5, 6) - 0.0322) < 0.001  # P(longest run of 1s >= 6 of 8 fair bits)
+    assert abs(F._longest_run_iid(8, 0.5, 6) - 8 / 256) < 1e-12  # 8 of the 256 records of 8 fair bits
+
+
+def _joint_only_in(families, monkeypatch):
+    """The model's joint part only in the given families (build_ops patched where noise.simulate uses it)."""
+    import qlab.fdnc.noise as N
+
+    real = N.build_ops
+
+    def ops(s, triple):
+        out = real(s, triple)
+        return out if s.variant in families else [op for op in out if op[0] != "joint"]
+
+    monkeypatch.setattr(N, "build_ops", ops)
+
+
+@pytest.mark.parametrize("families, source", [
+    (("fx-gate-mid", "fx-gate"), "SOURCE: gates"),
+    (("fx-gate-mid",), "SOURCE: together"),
+    (("fx-gate-mid", "fx-mid"), "SOURCE: measurement"),
+])
+def test_decomposition_names_the_part(families, source, monkeypatch):
+    _joint_only_in(families, monkeypatch)
+    res = _run(F.Noise(p2=0.01, p1=0.001, readout=0.02, prep=0.005, idle=0.005, joint=0.02), shots=8000)
+    assert res.metrics["verdict"].startswith(source), res.metrics["verdict"]
