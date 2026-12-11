@@ -1,5 +1,5 @@
 """Owner's decision (2026-12-11 ~01:25 UTC): send the beacon before T. The message stays T from the published plan;
-only the 'not before T' guard of send/after is lifted. Usage (in whisper-next): uv run python early_beacon.py send|after"""
+only the 'not before T' guard of send/after is lifted. Usage: uv run python scripts/beacon_early.py send|after"""
 
 import sys
 
