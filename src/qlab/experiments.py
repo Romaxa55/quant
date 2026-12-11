@@ -11,6 +11,7 @@ from qiskit import QuantumCircuit
 from qlab import circuits as C
 from qlab import fdnc as F
 from qlab import listen as L
+from qlab import mic2 as M
 from qlab import phone as P
 from qlab import whisper as W
 from qlab.backends import Execution
@@ -288,6 +289,41 @@ def listen_replay() -> Experiment:
                             "pads": list(L.PADS), "copies": L.REPLAY_COPIES,
                             "counts_format": "as in fdnc: classical bit j of each program (bellp-direct: 0 = q4, "
                                              "1 = q2; bellp-mediated: see fdnc)"})
+
+
+def listen_rng() -> Experiment:
+    """Quantum microphone, record 2: two random number generators on all nine qubits (docs/noise/microphone-2.md)."""
+    circuits = M.rng_plan()
+
+    def analyze(ex: Execution) -> Report:
+        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
+        lines, metrics = M.analyze_rng(shots)
+        return Report("Quantum microphone, record 2: is the chip's coin a key?", lines, metrics)
+
+    return Experiment("listen-rng", circuits, analyze, shots=M.SHOTS, memory=True, save_shots=True,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(M.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"circuits": [qc.name for qc in circuits], "copies": M.RNG_COPIES,
+                            "wait_cycles": M.RNG_WAIT, "width": M.WIDTH, "rules": M.rules(),
+                            "counts_format": "classical bit j = qubit j (bitstrings: bit 0 rightmost)"})
+
+
+def listen_repeat() -> Experiment:
+    """Quantum microphone, record 2: the archive's rules again, and does a pause move the note?"""
+    circuits = M.repeat_plan()
+
+    def analyze(ex: Execution) -> Report:
+        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
+        lines, metrics = M.analyze_repeat(shots)
+        return Report("Quantum microphone, record 2: are the archive's rules there again?", lines, metrics)
+
+    return Experiment("listen-repeat", circuits, analyze, shots=M.SHOTS, memory=True, save_shots=True,
+                      transpile=F.transpile_options(M.REPEAT_TRIPLE),
+                      meta={"circuits": [qc.name for qc in circuits], "triple": list(M.REPEAT_TRIPLE),
+                            "copies": M.REPEAT_COPIES, "waits": list(M.WAITS), "rules": M.rules(),
+                            "repeats": [{"name": r.name, "bit": r.bit, "part": r.part, "sign": r.sign}
+                                        for r in M.REPEATS],
+                            "counts_format": "as in fdnc: classical bit j of each program"})
 
 
 def whisper_controls() -> Experiment:

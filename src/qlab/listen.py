@@ -153,23 +153,31 @@ def parallelogram(lines: dict[str, int], n: int) -> tuple[int, int]:
     return best[1], best[0]
 
 
-def pad_shifts(base: int, found: dict[int, int], n: int) -> tuple[str, int]:
-    """'did not move', 'unresolved' (a step of a few bins), 'linear' or 'not linear', and the mismatch in bins."""
-    if all(abs(found[p] - base) <= NOTE_BINS for p in PADS):
-        return "did not move", max(abs(found[p] - base) for p in PADS)
-    if all(abs(found[p] - base) <= 2 * NOTE_BINS for p in PADS):
-        return "unresolved", max(abs(found[p] - base) for p in PADS)  # a jitter of a few bins: neither still nor steps
-    first, rest = PADS[0], PADS[1:]
+def pad_step(base: int, found: dict[int, int], n: int, steps: Sequence[int] = PADS) -> tuple[bool, int, int]:
+    """The best reading of the shifts as equal steps: (not linear, mismatch in bins, step per `steps[0]`). The base's
+    sign is fixed (D and -D agree), each shifted line may be folded."""
+    first, rest = steps[0], steps[1:]
     best: tuple[bool, int, int] | None = None
     for s1 in (1, -1):
-        d1 = wrap(s1 * found[first] - base, n)  # the step per `first` pulses (the base's sign fixed: D and -D agree)
+        d1 = wrap(s1 * found[first] - base, n)
         ms = [min(abs(wrap(sp * found[p] - base - p // first * d1, n)) for sp in (1, -1)) for p in rest]
         cand = (not all(m <= NOTE_BINS * (1 + p // first) for m, p in zip(ms, rest, strict=True)), max(ms), d1)
         best = cand if best is None or cand[:2] < best[:2] else best
-    if best[0]:
-        return "not linear", best[1]
+    return best
+
+
+def pad_shifts(base: int, found: dict[int, int], n: int, steps: Sequence[int] = PADS) -> tuple[str, int]:
+    """'did not move', 'unresolved' (a step of a few bins), 'linear' or 'not linear', and the mismatch in bins.
+    `steps` are the added lengths (record 1: X pulses, record 2: wait cycles), each a whole multiple of the first."""
+    if all(abs(found[p] - base) <= NOTE_BINS for p in steps):
+        return "did not move", max(abs(found[p] - base) for p in steps)
+    if all(abs(found[p] - base) <= 2 * NOTE_BINS for p in steps):
+        return "unresolved", max(abs(found[p] - base) for p in steps)  # a jitter of a few bins: neither still nor steps
+    bad, mis, d1 = pad_step(base, found, n, steps)
+    if bad:
+        return "not linear", mis
     # a constant offset c passes as steps when 2|c| fits the tolerance: a step must be larger than that
-    return ("linear" if abs(best[2]) > 2 * NOTE_BINS else "unresolved"), best[1]
+    return ("linear" if abs(d1) > 2 * NOTE_BINS else "unresolved"), mis
 
 
 def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:

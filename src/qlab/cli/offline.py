@@ -9,6 +9,7 @@ from pathlib import Path
 from qlab import experiments as X
 from qlab import fdnc as F
 from qlab import listen as L
+from qlab import mic2 as M
 from qlab import phone as P
 from qlab import whisper as W
 from qlab.cli.build import DEFAULT_WINDOW, _ints, _window
@@ -38,9 +39,17 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
     return 0
 
 
+LISTEN_OFFLINE = {  # experiment -> (meta keys that must match the code, analysis of the packed shots)
+    "listen-replay": (("triple", "notes", "pads", "copies"), L.analyze_replay),
+    "listen-rng": (("copies", "wait_cycles", "width", "rules"), M.analyze_rng),
+    "listen-repeat": (("triple", "copies", "waits", "repeats", "rules"), M.analyze_repeat),
+}
+
+
 def _listen_from_run(args, exp: X.Experiment) -> int:
     """Re-analyse a saved microphone run from its packed shots: no network."""
     path = Path(args.from_run)
+    keys, analyze = LISTEN_OFFLINE[exp.name]
     try:
         data = json.loads(path.read_text())
         names = data.get("meta", {}).get("circuits")
@@ -48,7 +57,7 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
             raise ValueError(f"{path.name} is not a run of these microphone circuits")
         if len(data.get("shots", [])) != len(names) or not all("bits_b64" in s for s in data["shots"]):
             raise ValueError(f"{path.name} has no per-shot data for every circuit")
-        for key in ("triple", "notes", "pads", "copies"):
+        for key in keys:
             if data["meta"].get(key) != json.loads(json.dumps(exp.meta[key])):
                 raise ValueError(f"{path.name} was recorded with other {key} than the code has now; re-analysing it "
                                  "with the current rules would compare it against the wrong reference")
@@ -59,7 +68,7 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
     if data.get("note"):
         print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
-    lines, _ = L.analyze_replay(shots)
+    lines, _ = analyze(shots)
     print("\n".join(lines))
     return 0
 

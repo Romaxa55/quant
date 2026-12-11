@@ -7,6 +7,7 @@ from datetime import datetime
 from qlab import experiments as X
 from qlab import fdnc as F
 from qlab import listen as L
+from qlab import mic2 as M
 from qlab import phone as P
 from qlab import whisper as W
 
@@ -28,14 +29,16 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "listen":
-            if not args.replay:
-                raise ValueError("record 2 (y/z readouts) is withdrawn: its lines cannot be compared across programs of "
-                                 "different length, and z-all is no control of the readout chain (docs/noise/microphone.md, "
-                                 "'Квантовый микрофон'); run record 1 with --replay")
-            if args.shots and args.shots != L.REPLAY_SHOTS:
-                raise ValueError(f"record 1 compares bins of {L.REPLAY_SHOTS} shots: run it with that many, not "
-                                 f"{args.shots}")
-            return X.listen_replay()
+            picked = [flag for flag in ("replay", "rng", "repeat") if getattr(args, flag)]
+            if len(picked) != 1:
+                raise ValueError("pick one record: --replay (record 1), --rng or --repeat (record 2); the y/z readouts "
+                                 "of the first record 2 plan are withdrawn (docs/noise/microphone.md, "
+                                 "'Квантовый микрофон')")
+            want = L.REPLAY_SHOTS if args.replay else M.SHOTS
+            if args.shots and args.shots != want:
+                raise ValueError(f"this record's rules are written for {want} shots per circuit: run it with that "
+                                 f"many, not {args.shots}")
+            return {"replay": X.listen_replay, "rng": X.listen_rng, "repeat": X.listen_repeat}[picked[0]]()
         case "whisper":
             runs = (args.message, args.controls, args.beacon, args.pair, args.pause, args.pause_k, args.idle)
             if sum(map(bool, runs)) > 1:

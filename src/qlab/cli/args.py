@@ -45,10 +45,16 @@ def parser() -> argparse.ArgumentParser:
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
     ph.add_argument("--from-run", help="re-analyse a saved runs/*.json from its counts instead of running anything")
     li = sub.add_parser("listen", parents=[common],
-                        help="quantum microphone: the notes in Tuna-9's per-shot noise (record 1: --replay)")
+                        help="quantum microphone: Tuna-9's per-shot noise (record 1: --replay; record 2: --rng, --repeat)")
     li.add_argument("--replay", action="store_true",
                     help="record 1: replay the archive's Bell programs (4-2-5) and the padded ZZ, check the "
                          "parallelogram, the padding and the archived notes (18 circuits x 131072 shots)")
+    li.add_argument("--rng", action="store_true",
+                    help="record 2: two random number generators on all nine qubits (H; H, wait 20 us, H), "
+                         "8 circuits x 131072 shots: the decompiler's parts, von Neumann, min-entropy")
+    li.add_argument("--repeat", action="store_true",
+                    help="record 2: the archive's circuits whose rules the exploration found, and "
+                         "bellp-direct-ZZ with a wait before the readout (4-2-5, 14 circuits x 131072 shots)")
     li.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     wh = sub.add_parser("whisper", parents=[common],
                         help="a message to qubits nobody touches, carried by measurement crosstalk (no --message: "
