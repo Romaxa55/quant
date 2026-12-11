@@ -202,6 +202,45 @@ def test_mechanism_names_one_cause_only_when_phone_l_is_clear():
     assert m("E DOES NOT HIDE IT: ...", "E HIDES THE COHERENCE: ...").startswith("Mechanism: CANNOT")
 
 
+def test_e_readout_check_for_the_second_run():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "ladder_e_ok.py"
+    spec = importlib.util.spec_from_file_location("ladder_e_ok", path)
+    ok = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ok)
+    names = [qc.name for qc in LD.plan()]
+
+    def run(stuck=(), readout0=None, drift=None):
+        out = []
+        for n in names:
+            step = ok.step_of(n)
+            if n in stuck:
+                c = {"1000000": 1000}
+            elif n == "ladder-readout-0":
+                c = readout0 or {"0000000": 980, "1000000": 20}
+            elif n == "ladder-readout-1":
+                c = {"1111111": 970, "0111111": 30}
+            elif LD.STEPS[step].env:
+                c = {"1000000": 500, "0000000": 500}
+            else:
+                c = {"1000000": 10, "0000000": 990} if n != drift else {"1000000": 200, "0000000": 800}
+            out.append(c)
+        return out
+
+    good, lines = ok.check(names, run(), P.PHASES)
+    assert good and lines[-1] == "E's readout is good enough for rule 6"
+    good, lines = ok.check(names, run(stuck={"ladder-phone-l-p26"}), P.PHASES)
+    assert not good and lines[1].startswith("FAIL 2.") and "ladder-phone-l-p26: 1.000" in lines[2]
+    good, lines = ok.check(names, run(readout0={"1000000": 1000}), P.PHASES)
+    assert not good and lines[0].startswith("FAIL 1.")
+    good, lines = ok.check(names, run(drift="ladder-5-p77"), P.PHASES)
+    assert not good and any(x.startswith("FAIL 3.") for x in lines)
+    good, lines = ok.check(names[:-1], run()[:-1], P.PHASES)
+    assert not good and lines[0].startswith("FAIL: the run does not have the ladder's plan")
+
+
 def test_parity_autocorrelation_sees_a_wandering_phase_only():
     rng = np.random.default_rng(3)
     n = 20_000
