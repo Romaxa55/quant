@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import cmath
 import math
 from collections.abc import Sequence
 
 from qiskit import QuantumCircuit
 
 from qlab.whisper.core import CAL_BASES, NEAR, RECEIVERS, WIDTH, Vector
-from qlab.whisper.helpers import _exp, _wrap
+from qlab.whisper.helpers import _exp, _pause_mean, _wrap
 
 # Step 5: measurement or pause. Does the turn a measurement of q3 gives the receivers come from the measurement itself
 # or only from the time it takes? A Tuna-9 measurement takes 800 ns and a wait cycle 20 ns (Quantum Inspire, «Tuna
@@ -102,16 +101,6 @@ def _pause_vector(counts: dict[str, int], r: int) -> Vector:
     j = 3 + RECEIVERS.index(r)
     (x, xs), (y, ys) = (_exp(counts[basis], j, PAUSE_CLBITS) for basis in CAL_BASES)
     return Vector(x, y, xs, ys)
-
-
-def _pause_mean(turns: Sequence[float], shot_se: Sequence[float]) -> tuple[float, float]:
-    """Circular mean of the turns and its error: spread between repeats, not below shot noise."""
-    c = math.degrees(cmath.phase(sum(cmath.exp(1j * math.radians(t)) for t in turns)))
-    rel = [_wrap(t - c) for t in turns]
-    n = len(rel)
-    spread = math.sqrt(sum(x * x for x in rel) / (n - 1) / n) if n > 1 else math.nan
-    shot = math.sqrt(sum(s * s for s in shot_se)) / n
-    return c, max(spread, shot)
 
 
 def _pause_pairs(counts: Sequence[dict[str, int]], k: bool) -> tuple[dict, dict, dict]:

@@ -31,3 +31,13 @@ def _exp(counts: dict[str, int], j: int, width: int) -> tuple[float, float]:
     n = sum(counts.values())
     e = 2 * sum(v for k, v in counts.items() if _bitk(k, j, width) == 0) / n - 1
     return e, math.sqrt(max(1 - e * e, 0.0) / n)
+
+
+def _pause_mean(turns: Sequence[float], shot_se: Sequence[float]) -> tuple[float, float]:
+    """Circular mean of the turns and its error: spread between repeats, not below shot noise."""
+    c = math.degrees(cmath.phase(sum(cmath.exp(1j * math.radians(t)) for t in turns)))
+    rel = [_wrap(t - c) for t in turns]
+    n = len(rel)
+    spread = math.sqrt(sum(x * x for x in rel) / (n - 1) / n) if n > 1 else math.nan
+    shot = math.sqrt(sum(s * s for s in shot_se)) / n
+    return c, max(spread, shot)

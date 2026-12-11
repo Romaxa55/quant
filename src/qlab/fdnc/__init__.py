@@ -46,6 +46,10 @@ Variants:
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
+
+This package re-exports every name of its submodules. To patch a name (tests, scripts), patch it in the submodule
+that uses it, e.g. qlab.fdnc.checks.bell_fidelity_any_phase or qlab.cli.run.make_target: assigning to the
+package attribute, or to a constant another submodule imported by value, does not reach the code.
 """
 
 from __future__ import annotations

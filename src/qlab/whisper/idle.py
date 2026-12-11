@@ -8,8 +8,7 @@ from collections.abc import Sequence
 from qiskit import QuantumCircuit
 
 from qlab.whisper.core import CAL_BASES, RECEIVERS, WIDTH, Vector
-from qlab.whisper.helpers import _exp, _wrap
-from qlab.whisper.pause import _pause_mean
+from qlab.whisper.helpers import _exp, _pause_mean, _wrap
 
 # Step 6: the idle frequency. Step 5's pauses were all multiples of 800 ns, so the receivers' idle rate is known
 # only up to multiples of 1.25 MHz; pauses in steps of 100 ns tell those apart (up to +-5 MHz).

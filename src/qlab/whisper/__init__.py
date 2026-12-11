@@ -11,6 +11,10 @@ vector r e^(i a) after that sender.
 decoder: for each receiver the basis beta = arg(r_near e^(i a_near) - r_far e^(i a_far)), the direction that separates
 the two bits best; outcome 0 there (eigenvalue +1) reads as bit 1. Expected error per shot 1/2 - |difference| / 4.
 message: one circuit per bit, the receivers read in their decoder bases; every shot is one transmission of that bit.
+
+This package re-exports every name of its submodules. To patch a name (tests, scripts), patch it in the submodule
+that uses it, e.g. qlab.fdnc.checks.bell_fidelity_any_phase or qlab.cli.run.make_target: assigning to the
+package attribute, or to a constant another submodule imported by value, does not reach the code.
 """
 
 from __future__ import annotations
@@ -82,6 +86,7 @@ from qlab.whisper.helpers import (
     _bitk,
     _circ_median,
     _exp,
+    _pause_mean,
     _wrap,
 )
 from qlab.whisper.idle import (
@@ -132,7 +137,6 @@ from qlab.whisper.pause import (
     PAUSE_SHOTS,
     PAUSE_VARIANTS,
     _pause_design,
-    _pause_mean,
     _pause_pairs,
     _pause_table,
     _pause_vector,
