@@ -52,7 +52,8 @@ def main(path: str, seconds: float) -> None:
     n_cal = run["meta"]["twirl"]["instances"]
     have = sorted({s.rounds for s in settings if s.variant == "twirled"})
     print(f"calibration {path}: triple {triple}, preps {run['meta']['preps']}, k {have}, {n_cal} instances, "
-          f"{run['meta']['twirl']['copies']} copies, window {window}")
+          f"{run['meta']['twirl']['copies']} copies, window {window}"
+          + (f", A's Paulis in M's window {run['meta']['twirl']['window_a']}" if "window_a" in run["meta"]["twirl"] else ""))
 
     spam, _ = F._family(settings, bits, "spam", window)
     zx8 = {}
@@ -79,7 +80,8 @@ def main(path: str, seconds: float) -> None:
         need = n_cal * (up / TARGET) ** 2
         n7 = min(N_MAX, max(N_MIN, N_STEP * math.ceil(need / N_STEP)))
         se7 = up * math.sqrt(n_cal / n7)
-        exp = X.fdnc(tuple(triple), ks, window, preps=tuple(preps), phase_bell=True, twirl=n7, copies=COPIES)
+        exp = X.fdnc(tuple(triple), ks, window, preps=tuple(preps), phase_bell=True, twirl=n7, copies=COPIES,
+                     twirl_window_a=run["meta"]["twirl"].get("window_a", "IXYZ"))
         print(f"rule: instances = {n_cal} * ({up:.5f} / {TARGET})^2 = {need:.0f} -> {n7} "
               f"(multiple of {N_STEP}, {N_MIN}..{N_MAX}); copies {COPIES}, {SHOTS} shots")
         print(f"  expected error of lam {se7:.5f} (from the 80% upper bound; from the estimate itself "

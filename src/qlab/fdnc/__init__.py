@@ -102,6 +102,7 @@ from qlab.fdnc.schemas import (
     SIGNS,
     TWIRL_MIN,
     VARIANTS,
+    WINDOWS_A,
     WITNESSES,
     Op,
     Setting,

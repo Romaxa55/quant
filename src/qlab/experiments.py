@@ -152,7 +152,7 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
         )
         source = "quantum hardware" if ex.is_hardware else "simulator (pseudo-random, for testing only)"
         lines = [
-            f"Raw P(1) per qubit: " + ", ".join(f"q{q}={b:.3f}" for q, b in enumerate(bias)),
+            "Raw P(1) per qubit: " + ", ".join(f"q{q}={b:.3f}" for q, b in enumerate(bias)),
             f"After von Neumann debiasing: {len(out)} bits -> {len(data)} bytes",
             f"Source: {source}",
             f"Random bytes (hex): {data.hex()}",
@@ -168,13 +168,15 @@ def qrng(nbytes: int, qubits: int = 4) -> Experiment:
 
 def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
-         mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16) -> Experiment:
+         mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16,
+         twirl_window_a: str = "IXYZ") -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
     mid_only: the mediated witness with the barrier and the same rounds with no CX (M measured only), no direct gate.
     twirl: that many Pauli-twirled instances of the mediated witness with the barrier per k and preparation (the
     verdict's), next to `copies` identical untwirled copies of it and of the no-gate circuits; no direct gate.
+    twirl_window_a: "IZ" gives A only I or Z in M's measurement window (docs/kalai/run-7b-iz.md).
     """
     triple = F.check_triple(triple)
     if sum((mid_barrier, mid_only, twirl > 0)) > 1:
@@ -185,7 +187,9 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     variants = (("mediated", "mediated-barrier") if mid_barrier else ("mediated-barrier", "mid-only") if mid_only
                 else F.VARIANTS)
-    settings = (F.plan_twirl(rounds, twirl, copies, preps=preps) if twirl
+    if twirl_window_a != "IXYZ" and not twirl:
+        raise ValueError("--twirl-window-a goes with --twirl")
+    settings = (F.plan_twirl(rounds, twirl, copies, preps=preps, window_a=twirl_window_a) if twirl
                 else F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell))
     extra = {}
     if tuple(preps) != F.SIGNS:
@@ -203,6 +207,9 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
                             f"covariance of their mixture; {copies} identical untwirled copies of mediated-barrier "
                             "and of spam (drift between circuits, secondary untwirled reading); no direct gate")
         extra["twirl"] = {"instances": twirl, "copies": copies}
+        if twirl_window_a != "IXYZ":
+            extra["twirl"]["window_a"] = twirl_window_a
+            extra["witness"] += f"; in M's measurement window A gets only {' or '.join(twirl_window_a)}"
     title = ("mediated CNOT with and without a barrier before M's measurement" if mid_barrier
              else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only
              else "Pauli-twirled mediated CNOT vs identical untwirled copies" if twirl

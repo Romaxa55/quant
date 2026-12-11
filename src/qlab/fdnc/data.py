@@ -58,11 +58,14 @@ def setting_from_name(name: str) -> Setting:
     m = re.fullmatch(r"fdnc-bellp-(direct|mediated)-(ZZ|XX|YY|XY|YX)", name)
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
-    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only|twirled)-k(\d+)-([01])([+-])(?:-t(\d+))?",
-                     name)
+    m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only|twirled)-k(\d+)-([01])([+-])(?:-t(\d+))?"
+                     r"(-iz)?", name)
     if not m or (m[1] == "twirled" and m[5] is None):  # a twirled circuit is always one of its instances
         raise ValueError(f"not an fdnc circuit name: {name!r}")
-    return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"), instance=int(m[5]) if m[5] else -1)
+    if m[6] and m[1] != "twirled":
+        raise ValueError(f"not an fdnc circuit name: {name!r} (-iz belongs to twirled circuits only)")
+    return Setting(m[1], int(m[2]), int(m[3]), int(m[4] == "-"), instance=int(m[5]) if m[5] else -1,
+                   window_a="IZ" if m[6] else "IXYZ")
 
 
 def load_run(path) -> tuple[list[Setting], list[np.ndarray], tuple[int, int, int], dict]:

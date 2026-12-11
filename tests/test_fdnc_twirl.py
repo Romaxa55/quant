@@ -331,3 +331,70 @@ def test_sigma_of_a_twirled_reading_that_is_not_a_number():
     cur = F.Mixture("x", {}, {}, {}, {}, {}, {}, {}, F.Fit(0.01, math.nan, 0.0, 2), 0.01, math.nan, 30.0)
     sig, hi, text = F._reading(cur)  # used to give sigma 0 and then crash on the printed bound
     assert math.isnan(sig) and math.isnan(hi) and text.startswith("no reading")
+
+
+def _window_paulis_on_a(ops, a, m, b):
+    """A's Paulis right after each of M's measurement windows: the round's closing barrier fences them off (before
+    the window they run together with the second cycle's closing Paulis, so only this side is clean)."""
+    out = []
+    for i, op in enumerate(ops):
+        if op[0] != "mid":
+            continue
+        j = i + 3
+        while j < len(ops) and ops[j][0] == "pauli":
+            out += [ops[j][2]] if ops[j][1] == a else []
+            j += 1
+    return out
+
+
+def test_iz_window_keeps_a_in_its_prepared_state_while_m_is_measured():
+    a, m, b = TRIPLE
+    plan = F.plan_twirl((1, 2, 4), 8, 4, preps=A0, window_a="IZ")
+    tw = [s for s in plan if s.variant == "twirled"]
+    assert len(tw) == 48 and all(s.name.endswith("-iz") and s.window_a == "IZ" for s in tw)
+    assert all(F.setting_from_name(s.name) == s for s in plan) and len({s.name for s in plan}) == len(plan)
+    assert [s.name for s in plan if s.variant != "twirled"] == [s.name for s in TWIRL_PLAN if s.variant != "twirled"]
+    assert not any("-iz" in s.name for s in TWIRL_PLAN)
+    with pytest.raises(ValueError, match="-iz belongs to twirled circuits only"):
+        F.setting_from_name("fdnc-mediated-barrier-k2-0+-t1-iz")
+    with pytest.raises(ValueError, match="A's window Paulis"):
+        F.plan_twirl((1, 2), 8, 4, preps=A0, window_a="XZ")
+
+    seen_iz, seen_full = set(), set()
+    for s in tw:
+        ops = F.build_ops(s, TRIPLE)
+        seen_iz |= set(_window_paulis_on_a(ops, a, m, b))
+        plain = F.build_ops(F.Setting("mediated-barrier", s.rounds, s.sa, s.sb), TRIPLE)
+        assert _skeleton(ops) == _skeleton(plain)
+        full = F.Setting("twirled", s.rounds, s.sa, s.sb, instance=s.instance)
+        seen_full |= set(_window_paulis_on_a(F.build_ops(full, TRIPLE), a, m, b))
+    assert seen_iz == {"Z"} and {"X", "Y"} <= seen_full  # the check sees X and Y where the full twirl has them
+    for k, t in itertools.product((1, 2, 3), range(4)):
+        s = F.Setting("twirled", k, 0, 1, instance=t, window_a="IZ")
+        assert _unitary_ops(F.build_ops(s, TRIPLE), TRIPLE).equiv(
+            _unitary_ops(F.build_ops(F.Setting("mediated-barrier", k, 0, 1), TRIPLE), TRIPLE))
+    assert F.one_sided_faults(F.Setting("twirled", 2, 0, 0, instance=1, window_a="IZ"), (4, 2, 5)) == []
+
+    for s, arr in zip(plan, F.simulate(plan, TRIPLE, F.Noise(), 64, seed=1), strict=True):
+        if not s.variant.startswith("bell"):
+            z, x = F._zx(s, arr, "B")
+            assert (z == 1).all() and (x == 1).all(), s.name
+    res = F.analyze(plan, F.simulate(plan, TRIPLE, TUNA_LIKE, 10_000, seed=4), TRIPLE)
+    assert res.metrics["verdict_witness"] == "twirled" and abs(res.metrics["lam_sigma"]) < 3
+
+    exp = X.fdnc(TRIPLE, [1, 2, 4], preps=A0, phase_bell=True, twirl=8, copies=4, twirl_window_a="IZ")
+    assert exp.meta["settings"] == [s.name for s in plan]
+    assert exp.meta["twirl"] == {"instances": 8, "copies": 4, "window_a": "IZ"}
+    assert "A gets only I or Z" in exp.meta["witness"]
+    with pytest.raises(ValueError, match="--twirl-window-a goes with --twirl"):
+        X.fdnc(TRIPLE, [1, 2], preps=A0, phase_bell=True, mid_only=True, twirl_window_a="IZ")
+
+
+def test_iz_window_on_the_command_line(capsys):
+    from qlab import cli
+
+    base = ["fdnc", "--triple", "0,1,3", "--rounds", "1,2", "--preps", "0+,0-", "--stim", "--phase-robust-bell"]
+    assert cli.main(base + ["--twirl-window-a", "IZ"]) == 2
+    assert "--twirl-window-a goes with --twirl" in capsys.readouterr().err
+    assert cli.main(base + ["--twirl", "8", "--copies", "4", "--twirl-window-a", "IZ", "-s", "4000", "--seed", "2"]) == 0
+    assert "twirled: lam = " in capsys.readouterr().out
