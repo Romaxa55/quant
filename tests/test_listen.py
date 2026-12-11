@@ -6,142 +6,107 @@ from qlab import experiments as X
 from qlab import fdnc as F
 from qlab import listen as L
 
-N = 65536
-F0 = 0.1234
+SIGNED = {  # the archive's notes with the signs that make the parallelogram: mediated - direct = +10898 in every basis
+    ("fdnc-bellp-direct-ZZ", 0): 52103, ("fdnc-bellp-direct-ZZ", 1): 52103,
+    ("fdnc-bellp-direct-XX", 0): 33914, ("fdnc-bellp-direct-XX", 1): 33914,
+    ("fdnc-bellp-direct-YY", 0): -12808, ("fdnc-bellp-direct-YY", 1): -12808,
+    ("fdnc-bellp-mediated-ZZ", 1): 63001, ("fdnc-bellp-mediated-ZZ", 2): 63001,
+    ("fdnc-bellp-mediated-XY", 0): 42180, ("fdnc-bellp-mediated-XY", 1): -1910,
+    ("fdnc-bellp-mediated-XX", 0): 33334, ("fdnc-bellp-mediated-XX", 1): 44812,
+}
 
 
-def _shots(tone=None, seed=1):
-    """tone: {(kind, qubit): amplitude or (amplitude, modulation depth)}: P(1) = p + a (1 + m cos) cos(2 pi F0 n + phi)."""
-    rng = np.random.default_rng(seed)
-    n = np.arange(N)
-    out = []
-    for qc in L.plan():
-        kind = qc.name.split("-", 1)[1].rsplit("-", 1)[0]
-        cols = []
-        for q in L.ALL:
-            p = np.full(N, 0.5 if q in L.active(kind) else 0.02)
-            a = (tone or {}).get((kind, q))
-            if a is not None:
-                amp, depth = a if isinstance(a, tuple) else (a, 0.0)
-                env = 1 + depth * np.cos(2 * np.pi * n / (8 * L.WINDOW))
-                p = p + amp * env * np.cos(2 * np.pi * F0 * n + rng.uniform(0, 2 * np.pi))
-            cols.append(rng.random(N) < p)
-        out.append(np.stack(cols, axis=1))
-    return out
-
-
-def test_plan_interleaves_four_kinds_and_reads_y_only_where_asked():
-    plan = L.plan()
-    assert [qc.name for qc in plan[:5]] == ["listen-y-all-1", "listen-z-all-1", "listen-y-q4-1", "listen-y-q2-1",
-                                            "listen-y-all-2"]
-    assert len(plan) == len(L.KINDS) * L.COPIES
-    ops = {qc.name: [(i.operation.name, qc.find_bit(i.qubits[0]).index) for i in qc.data
-                     if i.operation.name in ("h", "sdg")] for qc in plan}
-    assert sorted(q for g, q in ops["listen-y-all-1"] if g == "sdg") == list(L.ALL)
-    assert not any(g == "sdg" for g, _ in ops["listen-z-all-1"])
-    assert {q for _, q in ops["listen-y-q4-1"]} == {4}
-    exp = X.listen()
-    assert exp.memory and exp.save_shots and exp.shots == L.SHOTS == 131072
-
-
-def test_white_noise_has_no_line_and_no_text():
-    lines, m = L.analyze(_shots())
-    assert m["lines"] == [] and "NOT reproduced" in lines[-1]
-    assert m["text"]["global_p"] > 1e-3
-
-
-def test_a_phase_tone_is_confirmed_and_steady():
-    lines, m = L.analyze(_shots({("y-all", 4): 0.03}))
-    tones = [r for r in m["lines"] if r["kind"] == "y-all"]
-    assert len(tones) == 1 and tones[0]["qubit"] == 4 and abs(tones[0]["freq"] - F0) < 2 / N
-    assert any("PHASE TONE" in s for s in lines) and "CONFIRMED" in lines[-1]
-    assert tones[0]["envelope_p"] > L.MODULATION_P and any("steady carrier" in s for s in lines)
-
-
-def test_the_same_tone_in_z_is_the_readout_chain():
-    lines, m = L.analyze(_shots({("y-all", 4): 0.03, ("z-all", 4): 0.03}))
-    assert not any("PHASE TONE" in s for s in lines) and "READOUT" in lines[-1]
-
-
-def test_a_tone_in_a_qubit_left_in_zero_is_the_readout_chain_and_mixed_with_a_phase_tone():
-    lines, _ = L.analyze(_shots({("y-all", 4): 0.03, ("y-q4", 7): 0.01}))
-    assert any("y-q4 q7" in s and "READOUT TONE" in s for s in lines) and "MIXED" in lines[-1]
-
-
-def test_an_amplitude_modulated_tone_is_flagged():
-    lines, m = L.analyze(_shots({("y-all", 4): (0.04, 0.9)}))
-    tone = next(r for r in m["lines"] if r["kind"] == "y-all")
-    assert tone["envelope_p"] < L.MODULATION_P and any("MODULATED" in s for s in lines)
-
-
-def test_from_run_round_trip_and_guard(tmp_path, capsys):
-    from qlab.cli import main
-
-    shots = _shots({("y-all", 4): 0.03})
-    exp = X.listen()
-    run = tmp_path / "listen.json"
-    run.write_text(json.dumps({"experiment": "listen", "backend": "Tuna-9", "job_ids": ["1"],
-                               "counts": [{} for _ in shots], "meta": exp.meta,
-                               "shots": [F.pack(s) for s in shots]}))
-    assert main(["listen", "--from-run", str(run)]) == 0
-    assert capsys.readouterr().out.splitlines()[1:] == L.analyze(shots)[0]
-    bad = dict(exp.meta, circuits=exp.meta["circuits"][::-1])
-    run.write_text(json.dumps({"experiment": "listen", "backend": "Tuna-9", "job_ids": ["1"],
-                               "counts": [{} for _ in shots], "meta": bad, "shots": [F.pack(s) for s in shots]}))
-    assert main(["listen", "--from-run", str(run)]) == 2
-
-
-def _replay_shots(notes=True, pads=(5000, 10000), amp=0.03, seed=2):
-    """Bernoulli(1/2) streams; the archive's notes if `notes`; the padded ZZ shifted by pads[i] bins (q4 and q2)."""
+def _replay_shots(notes=True, pads=(5000, 10000, 15000), offset=0, override=None, amp=0.03, seed=2):
+    """Bernoulli(1/2) streams; the archive's notes (true, signed) moved by `offset` bins if `notes`; the padded ZZ at
+    the moved direct-ZZ note plus pads[i] on both bits; `override` {(program, bit): signed bin}."""
     rng = np.random.default_rng(seed)
     n = L.REPLAY_SHOTS
     t = np.arange(n)
+    true = {key: b + offset for key, b in SIGNED.items()} | (override or {})
     out = []
     for qc in L.replay_plan():
         name = qc.name.split("-", 3)[3]
-        want = dict(L.NOTES.get(name, {}))
+        want = {bit: b for (prog, bit), b in true.items() if prog == name}
         if "-pad" in name:
-            pad = int(name.rsplit("pad", 1)[1])
-            shift = dict(zip(L.PADS, pads, strict=True))[pad]
-            b = (L.NOTES["fdnc-bellp-direct-ZZ"][0] + shift) % n
+            shift = dict(zip(L.PADS, pads, strict=True))[int(name.rsplit("pad", 1)[1])]
+            b = true[("fdnc-bellp-direct-ZZ", 0)] + shift
             want = {0: b, 1: b}
         cols = []
         for j in range(qc.num_clbits):
             p = np.full(n, 0.5)
             if notes and j in want:
-                p = p + amp * np.cos(2 * np.pi * want[j] * t / n + rng.uniform(0, 2 * np.pi))
+                p = p + amp * np.cos(2 * np.pi * (want[j] % n) * t / n + rng.uniform(0, 2 * np.pi))
             cols.append(rng.random(n) < p)
         out.append(np.stack(cols, axis=1))
     return out
 
 
+def test_the_archive_notes_make_the_parallelogram():
+    n = L.REPLAY_SHOTS
+    for (prog, bit), b in SIGNED.items():
+        assert L.fold(b, n) == L.NOTES[prog][bit]
+    lines = {prog: L.NOTES[prog][bit] for pair in L.PARALLEL_PAIRS
+             for prog, bit in zip(pair, L.PARALLEL_BITS, strict=True)}
+    assert L.parallelogram(lines, n) == (L.ARCHIVE_D, 0)
+    assert L.predicted_pads(52103, n) == {"X = one layer": [15725, 20653, 57031],
+                                          "X = half a layer": [33914, 15725, 2464]}
+
+
 def test_replay_programs_are_the_archive_programs_renamed():
     plan = L.replay_plan()
-    assert len(plan) == (len(L.NOTES) + len(L.PADS)) * L.REPLAY_COPIES
+    assert len(plan) == (len(L.NOTES) + len(L.PADS)) * L.REPLAY_COPIES == 18
+    assert sum(len(v) for v in L.NOTES.values()) == 12
     assert [qc.name.split("-", 3)[3] for qc in plan[:len(L.NOTES)]] == list(L.NOTES)
     base = next(qc for qc in plan if qc.name.endswith("-fdnc-bellp-direct-ZZ"))
-    pad = next(qc for qc in plan if qc.name.endswith("-pad4"))
-    assert sum(i.operation.name == "x" for i in pad.data) == 4
-    assert [i.operation.name for i in base.data if i.operation.name != "barrier"] == \
-           [i.operation.name for i in pad.data if i.operation.name not in ("barrier", "x")]
+    for pad in L.PADS:
+        qc = next(qc for qc in plan if qc.name.endswith(f"-pad{pad}"))
+        assert sum(i.operation.name == "x" for i in qc.data) == pad
+        assert [i.operation.name for i in base.data if i.operation.name != "barrier"] == \
+               [i.operation.name for i in qc.data if i.operation.name not in ("barrier", "x")]
     exp = X.listen_replay()
     assert exp.shots == 131072 and exp.memory and exp.save_shots and exp.transpile["routing_method"] == "none"
 
 
-def test_replay_hears_the_archived_notes_and_a_linear_shift():
+def test_replay_hears_the_notes_the_parallelogram_and_a_linear_shift():
     lines, m = L.analyze_replay(_replay_shots())
-    assert m["repeated"] == sum(len(v) for v in L.NOTES.values()) and "REPEATED" in lines[-1]
-    assert any("LINEARLY" in s for s in lines)
+    assert m["repeated"] == 12 and len(m["programs_repeated"]) == 6
+    assert m["parallelogram"]["holds"] and m["parallelogram"]["D"] == L.ARCHIVE_D
+    assert "HOLDS" in lines[-3] and "D as in the archive" in lines[-3]
+    assert "LINEAR" in lines[-2] and "NOT" not in lines[-2] and "REPEATED" in lines[-1]
 
 
-def test_replay_without_notes_repeats_nothing_and_a_nonlinear_shift_is_flagged():
+def test_without_notes_nothing_can_be_tested():
     lines, m = L.analyze_replay(_replay_shots(notes=False))
+    assert m["repeated"] == 0 and "CANNOT" in lines[-3] and "CANNOT" in lines[-2] and "NOT repeated" in lines[-1]
+
+
+def test_moved_notes_keep_the_parallelogram():
+    lines, m = L.analyze_replay(_replay_shots(offset=777))
     assert m["repeated"] == 0 and "NOT repeated" in lines[-1]
-    lines, _ = L.analyze_replay(_replay_shots(pads=(5000, 7000)))
-    assert any("not linearly" in s for s in lines)
+    assert "HOLDS" in lines[-3] and "D as in the archive" in lines[-3] and "LINEAR" in lines[-2]
 
 
-def test_replay_from_run(tmp_path, capsys):
+def test_a_moved_d_is_reported_and_a_broken_parallelogram_is_caught():
+    shift = {key: b + (500 if key[0].startswith("fdnc-bellp-mediated") else 0) for key, b in SIGNED.items()}
+    lines, m = L.analyze_replay(_replay_shots(override=shift))
+    assert m["parallelogram"]["holds"] and m["parallelogram"]["D"] == L.ARCHIVE_D + 500 and "D moved" in lines[-3]
+    lines, m = L.analyze_replay(_replay_shots(override={("fdnc-bellp-mediated-XX", 1): 44812 + 500}))
+    assert m["parallelogram"]["holds"] is False and "BROKEN" in lines[-3]
+    assert "PARTLY: 5 of 6 programs" in lines[-1] and m["repeated"] == 11
+
+
+def test_padding_outcomes():
+    lines, _ = L.analyze_replay(_replay_shots(pads=(5000, 7000, 15000)))
+    assert "NOT LINEAR" in lines[-2]
+    lines, _ = L.analyze_replay(_replay_shots(pads=(0, 0, 0)))
+    assert "DID NOT MOVE" in lines[-2]
+    lines, _ = L.analyze_replay(_replay_shots(pads=tuple(p * L.LAYER_SHIFT for p in L.PADS)))
+    assert "LINEAR" in lines[-2] and "NOT" not in lines[-2]
+    assert any("X = one layer" in s and "MATCHES" in s for s in lines)
+    assert not any("X = half a layer" in s and "MATCHES" in s for s in lines)
+
+
+def test_replay_from_run_and_record_2_is_refused(tmp_path, capsys):
     from qlab.cli import main
 
     shots, exp = _replay_shots(), X.listen_replay()
@@ -151,3 +116,5 @@ def test_replay_from_run(tmp_path, capsys):
     assert main(["listen", "--replay", "--from-run", str(run)]) == 0
     assert capsys.readouterr().out.splitlines()[1:] == L.analyze_replay(shots)[0]
     assert main(["listen", "--from-run", str(run)]) == 2
+    assert main(["listen"]) == 2
+    assert "withdrawn" in capsys.readouterr().err

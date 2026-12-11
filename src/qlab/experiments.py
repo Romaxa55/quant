@@ -271,21 +271,6 @@ def whisper(message: str | None = None, decoder: dict[int, float] | None = None)
                             "decoder_deg": {f"q{r}": a for r, a in decoder.items()}, "counts_format": fmt})
 
 
-def listen() -> Experiment:
-    """Quantum microphone: Tuna-9's per-shot noise, phase-sensitive (Y) against blind (Z), all qubits and one alone."""
-    circuits = L.plan()
-
-    def analyze(ex: Execution) -> Report:
-        shots = [F.bits_from_strings(r.bitstrings, qc.num_clbits) for r, qc in zip(ex.results, circuits, strict=True)]
-        lines, metrics = L.analyze(shots)
-        return Report("Quantum microphone: what Tuna-9's noise sounds like", lines, metrics)
-
-    return Experiment("listen", circuits, analyze, shots=L.SHOTS, memory=True, save_shots=True,
-                      transpile={"optimization_level": 1, "initial_layout": list(L.ALL), "routing_method": "none"},
-                      meta={"circuits": [qc.name for qc in circuits], "kinds": list(L.KINDS), "copies": L.COPIES,
-                            "counts_format": "classical bit q = qubit q"})
-
-
 def listen_replay() -> Experiment:
     """Quantum microphone, replay: the archive's Bell programs again (the same cQASM); does each play the same note?"""
     circuits = L.replay_plan()

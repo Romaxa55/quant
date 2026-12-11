@@ -57,7 +57,11 @@ def _build(args) -> X.Experiment:
         case "phone":
             return X.phone(tuple(_ints(args.layout, len(P.ROLES))))
         case "listen":
-            return X.listen_replay() if args.replay else X.listen()
+            if not args.replay:
+                raise ValueError("record 2 (y/z readouts) is withdrawn: its lines cannot be compared across programs of "
+                                 "different length, and z-all is no control of the readout chain (README, 'Квантовый "
+                                 "микрофон'); run record 1 with --replay")
+            return X.listen_replay()
         case "whisper":
             if args.decoder and not args.message:
                 raise ValueError("--decoder goes with --message; without --message whisper runs the calibration")
@@ -337,7 +341,7 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
     if data.get("note"):
         print(f"warning: the run file carries a note: {data['note']}", file=sys.stderr)
     print(f"== re-analysis of {path.name} ({data.get('backend')}, jobs {','.join(map(str, data.get('job_ids', [])))})")
-    lines, _ = (L.analyze_replay if exp.name == "listen-replay" else L.analyze)(shots)
+    lines, _ = L.analyze_replay(shots)
     print("\n".join(lines))
     return 0
 
@@ -519,11 +523,10 @@ def parser() -> argparse.ArgumentParser:
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: Tuna-9 around q4)")
     ph.add_argument("--from-run", help="re-analyse a saved runs/*.json from its counts instead of running anything")
     li = sub.add_parser("listen", parents=[common],
-                        help="quantum microphone: Tuna-9's per-shot noise, phase-sensitive against blind readout "
-                             "(12 circuits x 131072 shots)")
+                        help="quantum microphone: the notes in Tuna-9's per-shot noise (record 1: --replay)")
     li.add_argument("--replay", action="store_true",
-                    help="replay the archive's Bell programs (4-2-5) and check that each plays its archived note "
-                         "(16 circuits x 131072 shots)")
+                    help="record 1: replay the archive's Bell programs (4-2-5) and the padded ZZ, check the "
+                         "parallelogram, the padding and the archived notes (18 circuits x 131072 shots)")
     li.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     wh = sub.add_parser("whisper", parents=[common],
                         help="a message to qubits nobody touches, carried by measurement crosstalk (no --message: "

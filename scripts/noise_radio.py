@@ -5,7 +5,8 @@ uv run --with matplotlib python scripts/noise_radio.py RUN.json --bit 0 --tone X
 Every saved shot is one sample: the outcome (0/1) of classical bit --bit, in the order the backend returned the shots.
 One shot on Tuna-9 lasts about SHOT_US (QI job times), so a 131072-shot circuit is about 55 s of "air" sampled at about
 2.4 kHz; frequencies are the apparent (aliased) ones. Circuits whose name ends with one of --tone are played one after
-another, then the same for --blind (readouts blind to the qubit's phase, for comparison). Writes into --out:
+another, then the same for --blind (circuits where this note is absent, for comparison; each program has a note of
+its own, so they are not blind to anything, only elsewhere). Writes into --out:
   waterfall.png      average spectrum (white noise = 1) and two waterfalls on one colour scale, zoomed on the tone
   tone-raw.wav       the --tone circuits as they are (hiss: the tone is a few percent of the outcome probability)
   tone-tuned.wav     the same through a narrow band around the tone (a receiver tuned to it)
@@ -96,7 +97,7 @@ def main() -> None:
     ap.add_argument("run")
     ap.add_argument("--bit", type=int, default=0)
     ap.add_argument("--tone", required=True, help="comma-separated circuit-name endings that carry the tone")
-    ap.add_argument("--blind", required=True, help="comma-separated circuit-name endings read blind to the phase")
+    ap.add_argument("--blind", required=True, help="comma-separated circuit-name endings to compare with (this note absent there)")
     ap.add_argument("--label", default="", help="who is listened to, e.g. 'q4'")
     ap.add_argument("--out", default="/tmp/qlab-radio")
     a = ap.parse_args()
@@ -120,8 +121,8 @@ def main() -> None:
     fig = plt.figure(figsize=(13, 8.5), constrained_layout=True)
     gs = fig.add_gridspec(2, 2, height_ratios=[1, 1.6], width_ratios=[len(tt), max(len(tb), 1)])
     ax = fig.add_subplot(gs[0, :])
-    ax.plot(freqs, avg_t, lw=1, color="#1f4e8c", label="чтение видит фазу: " + ", ".join(nm for nm, _ in tone))
-    ax.plot(freqs, avg_b, lw=1, color="#9a9a9a", label="чтение к фазе слепо: " + ", ".join(nm for nm, _ in blind))
+    ax.plot(freqs, avg_t, lw=1, color="#1f4e8c", label="схемы с тоном: " + ", ".join(nm for nm, _ in tone))
+    ax.plot(freqs, avg_b, lw=1, color="#9a9a9a", label="схемы для сравнения: " + ", ".join(nm for nm, _ in blind))
     ax.axhline(1, color="#bbb", lw=0.8, ls=":")
     ax.set_yscale("log")
     ax.set_xlim(0, rate / 2)
@@ -130,7 +131,7 @@ def main() -> None:
     ax.set_title(f"Эфир {a.label} на Tuna-9: средний спектр по записи; тон {f0:.1f} Гц "
                  f"({f0 / rate:.5f} цикла на выстрел), {avg_t[low:].max():.0f}× белого шума", loc="left")
     ax.legend(frameon=False, loc="upper right")
-    for k, (t, f, pw, title) in enumerate(((tt, ff, pt, "чтение видит фазу"), (tb, fb, pb, "чтение к фазе слепо"))):
+    for k, (t, f, pw, title) in enumerate(((tt, ff, pt, "схемы с тоном"), (tb, fb, pb, "схемы для сравнения"))):
         axw = fig.add_subplot(gs[1, k])
         im = axw.pcolormesh(t, f, pw, shading="nearest", cmap="Blues", vmin=0, vmax=vmax, rasterized=True)
         axw.set_title(f"водопад: {title}", loc="left")
@@ -147,7 +148,7 @@ def main() -> None:
     write_wav(out / "tone-tuned.wav", yt, rate, peak)
     write_wav(out / "blind-tuned.wav", yb, rate, peak)
     print(f"tone at {f0:.2f} Hz ({f0 / rate:.5f} cycles/shot), {avg_t[low:].max():.0f}x white in the average; "
-          f"blind readouts there {avg_b[low + int(np.argmax(avg_t[low:]))]:.1f}x")
+          f"comparison circuits there {avg_b[low + int(np.argmax(avg_t[low:]))]:.1f}x")
     print(f"wrote {out}/waterfall.png, tone-raw.wav ({raw.size / rate:.0f} s), tone-tuned.wav, blind-tuned.wav "
           f"(same loudness scale as tone-tuned)")
 
