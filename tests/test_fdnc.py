@@ -247,7 +247,9 @@ def test_saved_hardware_runs_print_the_lower_bounds_quoted_in_readme(name, round
 
 
 def test_phase_robust_bound_is_printed_rounded_down(monkeypatch):
-    monkeypatch.setattr(F, "bell_fidelity_any_phase", lambda e: (0.9, 0.81396, 10.0))
+    from qlab.fdnc import checks  # _phase_bell_check looks the name up in its own module
+
+    monkeypatch.setattr(checks, "bell_fidelity_any_phase", lambda e: (0.9, 0.81396, 10.0))
     sets = F.plan((1, 2), preps=A0, phase_bell=True)
     res = F.analyze(sets, F.simulate(sets, TRIPLE, TUNA_LIKE, 4096, seed=3), TRIPLE)
     assert sum("= 0.900, >= 0.813 (95%)" in line for line in res.lines) == 2

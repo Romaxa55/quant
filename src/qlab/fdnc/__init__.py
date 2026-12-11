@@ -1,0 +1,162 @@
+"""Test of Kalai's fully depolarizing noise conjecture (FDNC) on a cloud QPU.
+
+Kalai (arXiv:2609.33508) conjectures that the noise on entangled physical qubits always contains a joint
+fully depolarizing part D_AB(rho) = I/4 (x) Tr_AB(rho) whose weight is comparable to a two-qubit gate
+error. The sharp case (his §2.2) is a pair entangled only through a mediator: independent faults give such
+a pair a joint part of order t^2, the conjecture gives order t.
+
+Mediated CNOT (A-M and M-B coupled, A-B not), M starting the round in a computational state |c>:
+
+    CX(A,M); CX(M,B); H(M); measure M -> m   =   CNOT(A->B), then Z_A^m and X_B^c (fixed in software)
+
+After the measurement M is left in |m>, which is the c of the next round, so M is never reset. (On QI
+Tuna-9 `reset` of one qubit re-initialises every qubit: probe job 977796. Do not use it mid-circuit.)
+
+Witness (Kalai's own example, §2.2 footnote 2). A starts in a Z eigenstate, the target in an X eigenstate:
+fixed points of the CNOT and untouched by both frame corrections. After k rounds measure Z_A and X_target.
+No single fault in any round flips both outcomes (single_fault_signature; both_flip_mechanisms), so
+independent faults leave the outcomes uncorrelated, while a joint depolarizing part of weight lam per round
+gives <z x> (1 - lam)^k = <z><x>. Preparation and readout errors cancel in the ratio; the slope over k >= 1
+removes anything that does not grow with the number of rounds.
+
+Variants:
+    mediated   witness, CNOT A->B through M: the case the conjecture is about
+    direct     witness, CNOT on the coupled pair A->M: the joint weight of an ordinary gate (Kalai's t)
+    spam       no gates: preparation/readout diagnostics of A, M and B (not used in the fit)
+    bell-*     one round on A=|+>, target=|0>, measured in ZZ and XX: proves the gate entangles (§5.1)
+    bellp-*    the same in ZZ, XX, YY, XY, YX, with a barrier before M's measurement: fidelity with the closest
+               (|00> + e^{i theta}|11>)/sqrt2, so a fixed phase the pair picks up while M is measured (on Tuna-9
+               q1 gains +133 deg while q3 is measured) does not hide entanglement
+    mediated-barrier
+               the mediated witness with the same barrier between CX(M,B) and M's measurement, so the target's last
+               gate runs before M is read (QI may otherwise run it after: the target then waits out the measurement
+               in |0> or |1>, depending on the preparation). In a run that has it, it is the verdict's witness (the
+               gate bellp-mediated certifies) and `mediated` is a control that blocks nothing
+    mid-only   the same rounds with no CX: M is measured every round exactly as in mediated-barrier, A and B wait.
+               With A=|0> and the target in an X eigenstate the two CX are logically idle (CX(A,M) does nothing,
+               CX(M,B) only puts a phase on M), so M enters each measurement in the same state in both; what differs is
+               the physical gates. A covariance here needs no gate at all, so it is not what the conjecture is about
+    twirled    mediated-barrier with Pauli twirling. Each instance puts random Paulis on A, M and B before each CX
+               cycle and their images through it after (the idle qubit gets the same Pauli twice), and a random
+               Pauli on A and on B before M's measurement window, undone after it; the ideal circuit is unchanged.
+               Averaged over instances every cycle acts as a Pauli channel, so the sign theorem (one_sided_faults,
+               location_term) also covers coherent errors of the gates and of idling. The covariance is taken over
+               the mixture of instances (_analyze_twirl); identical untwirled copies of mediated-barrier and spam
+               run next to it (plan_twirl). The Paulis follow from the circuit's name
+
+Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
+analysis, e.g. to A=|0>, which cannot relax.
+"""
+
+from __future__ import annotations
+
+from qlab.fdnc.analysis import (
+    analyze,
+    analyze_strings,
+)
+from qlab.fdnc.checks import (
+    BARRIER_RATIO,
+    BARRIER_REPLICATED_SIGMA,
+    RAYLEIGH_975,
+    _barrier_check,
+    _flip_rate,
+    _mid_only_check,
+    _phase_bell_check,
+    bell_fidelity_any_phase,
+)
+from qlab.fdnc.data import (
+    _prep_key,
+    bits_from_strings,
+    load_run,
+    pack,
+    parse_preps,
+    select_rounds,
+    setting_from_name,
+    unpack,
+)
+from qlab.fdnc.fmt import (
+    _down,
+    _sigma,
+    _up,
+)
+from qlab.fdnc.noise import (
+    Noise,
+    both_flip_mechanisms,
+    location_term,
+    one_sided_faults,
+    simulate,
+    single_fault_signature,
+    to_stim,
+)
+
+# ruff: noqa: F401
+from qlab.fdnc.schemas import (
+    BELL_PHASE_BASES,
+    COPIES_MIN,
+    MEASURE,
+    SIGNS,
+    TWIRL_MIN,
+    VARIANTS,
+    WITNESSES,
+    Op,
+    Setting,
+    _image_through_cx,
+    _paulis,
+    build_ops,
+    check_triple,
+    circuit,
+    plan,
+    plan_twirl,
+    transpile_options,
+)
+from qlab.fdnc.shape import (
+    SHAPE_MODELS,
+    growth_shape,
+)
+from qlab.fdnc.stats import (
+    P_FLAG,
+    T_DOF_MAX,
+    Z95,
+    Z95_ONE,
+    Fit,
+    Stats,
+    _ibeta,
+    _stats,
+    _windowed_cov,
+    _wls,
+    _wls_poly,
+    chi2_sf,
+    satterthwaite,
+    t_quantile,
+    t_sf,
+    t_sigma,
+)
+from qlab.fdnc.twirl import (
+    DRIFT_RELEVANT,
+    TWIRL_FAMILIES,
+    Mixture,
+    _analyze_twirl,
+    _cell_zx,
+    _family,
+    _fit_fixed,
+    _homogeneity,
+    _lag,
+    _mixture_curve,
+    _mixture_point,
+    _reading,
+    _slope_coeffs,
+    _slope_dof,
+    _sums,
+    _t_sig,
+    _y,
+)
+from qlab.fdnc.witness import (
+    Result,
+    Variant,
+    _bell_parity,
+    _decayed,
+    _lam_fit,
+    _per_round,
+    _variant,
+    _zx,
+)
