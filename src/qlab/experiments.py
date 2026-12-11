@@ -335,25 +335,28 @@ def whisper_pair() -> Experiment:
                                              "circuit name), bits 1, 2 = receivers q1, q6"})
 
 
-def whisper_pause() -> Experiment:
-    """Step 5 of whisper: does a measurement of q3 turn the receivers, or only the time it takes (wait of 800 ns)?"""
-    circuits = W.pause_plan()
+def whisper_pause(k: bool = False) -> Experiment:
+    """Step 5 of whisper: does a measurement of q3 turn the receivers, or only the time it takes (wait of 800 ns)?
+    k: the second, descriptive run with two and three measurements of q3 in a row."""
+    circuits = W.pause_plan(k)
 
     def analyze(ex: Execution) -> Report:
-        lines, metrics = W.analyze_pause([r.counts for r in ex.results])
-        if ex.is_hardware and len(ex.job_ids) != len(W.pause_batches()):
-            lines.append(f"warning: {len(ex.job_ids)} batches instead of {len(W.pause_batches())}: a compared pair may "
-                         "be split between batches; the verdicts are unclear until the grouping is checked")
+        counts = [r.counts for r in ex.results]
+        lines, metrics = W.analyze_pause_k(counts) if k else W.analyze_pause(counts)
+        warning = W.pause_batch_warning(len(ex.job_ids), k) if ex.is_hardware else None
+        if warning:
+            lines.append(warning)
             metrics["batch_warning"] = len(ex.job_ids)
-        return Report("Whisper, step 5: measurement or pause", lines, metrics)
+        title = "measurements in a row" if k else "measurement or pause"
+        return Report(f"Whisper, step 5: {title}", lines, metrics)
 
-    return Experiment("whisper-pause", circuits, analyze, shots=8192, memory=True, save_shots=True, max_batch=4,
+    return Experiment("whisper-pause-k" if k else "whisper-pause", circuits, analyze, shots=W.PAUSE_SHOTS, memory=True,
+                      save_shots=True, max_batch=4,
                       transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
                                  "routing_method": "none"},
                       meta={"whisper": {"receivers": list(W.RECEIVERS), "sender": W.PAUSE_SENDER},
                             "circuits": [qc.name for qc in circuits],
-                            "pause": {"cycles": W.PAUSE_CYCLES, "gap": W.PAUSE_GAP, "pairs": [list(p) for p in W.PAUSE_PAIRS],
-                                      "repeats": W.PAUSE_REPEATS},
+                            "pause": W.pause_meta(k),
                             "counts_format": "classical bits 0-2 = q3's measurements in a row (k2, k3; meas: bit 0), "
                                              "bits 3, 4 = receivers q1, q6"})
 
