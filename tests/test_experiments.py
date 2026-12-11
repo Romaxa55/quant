@@ -255,7 +255,8 @@ def _submit_error(message, code=-1):
     (lambda: _submit_error("400 Client Error: Bad Request", 400), False),
     # a bare RequestsApiError comes from the GETs before the POST (usage, backend status): nothing was sent
     (lambda: _requests_api_error("HTTPSConnectionPool: Max retries exceeded", -1), False),
-    (lambda: ConnectionError("connection reset by peer"), True),
+    # a 2xx answer whose body is not JSON: the POST went through
+    (lambda: __import__("requests").exceptions.JSONDecodeError("Expecting value", "", 0), True),
 ])
 def test_ibm_lost_submission_says_to_look_for_the_job_first(error, maybe_created, monkeypatch, capsys, tmp_path):
     cli = _fake_ibm(monkeypatch, tmp_path)
@@ -285,7 +286,7 @@ def _bits(counts):
     ([_pub()], "circuit 'bell' in IBM job d1ibmjob: AttributeError:"),
     ([_pub(meas=_bits({}))], "IBM job d1ibmjob returned no counts for circuit 'bell'"),
     ([], "IBM job d1ibmjob has 0 results, experiment expects 1 (is the job from this experiment?)"),
-    (None, "IBM job d1ibmjob returned no result"),
+    (None, "IBM job d1ibmjob returned no result; fetch later with --job-id d1ibmjob"),
 ])
 def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys, tmp_path):
     cli = _fake_ibm(monkeypatch, tmp_path)
@@ -296,7 +297,7 @@ def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys,
     captured = capsys.readouterr()
     assert "submitted job d1ibmjob" in captured.out
     assert message in captured.err
-    if pubs != []:
+    if pubs:
         assert captured.err.strip().endswith("after a fix, --job-id d1ibmjob reads them without a new run")
 
 
@@ -336,6 +337,9 @@ def test_fetching_an_ibm_job_keeps_its_id_in_errors(monkeypatch):
     job = SimpleNamespace(result=lambda: [_pub()], backend=lambda: SimpleNamespace(name="ibm_fake"))
     monkeypatch.setattr(B, "ibm_service", lambda: SimpleNamespace(job=lambda job_id: job))
     with pytest.raises(B.TargetError, match=r"circuit 'bell' in IBM job d2old: AttributeError"):
+        B.fetch_ibm_job("d2old", [C.bell()])
+    job.backend = lambda: (_ for _ in ()).throw(RuntimeError("backend lookup failed"))
+    with pytest.raises(B.TargetError, match=r"IBM job d2old: RuntimeError: backend lookup failed"):
         B.fetch_ibm_job("d2old", [C.bell()])
 
 

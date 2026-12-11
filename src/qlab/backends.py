@@ -311,7 +311,7 @@ def _ibm_maybe_created(exc: BaseException) -> bool:
 
 def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool, job_id: str) -> list[RunResult]:
     if pub_results is None:  # RuntimeJobV2.result() returns None for an empty result
-        raise TargetError(f"IBM job {job_id} returned no result{_ibm_kept(job_id)}")
+        raise TargetError(f"IBM job {job_id} returned no result; fetch later with --job-id {job_id}")
     if len(pub_results) != len(circuits):
         raise TargetError(f"IBM job {job_id} has {len(pub_results)} results, experiment expects {len(circuits)} "
                           "(is the job from this experiment?)")
