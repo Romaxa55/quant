@@ -2,6 +2,7 @@
 stim model."""
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -10,28 +11,30 @@ from fdnc_support import A0, TRIPLE, TUNA_LIKE
 from qlab import fdnc as F
 
 ROUNDS = (1, 2, 4)
-PLAN = F.plan_factorial(ROUNDS, 4)
+COPIES = 8  # a multiple of 2^(k-1): the copies run through every pattern of every k
+PLAN = F.plan_factorial(ROUNDS, COPIES)
 
 
 def test_plan_counts_names_and_order():
     kinds = [s.variant for s in PLAN]
-    assert kinds.count("spam") == 8 and kinds.count("bellp-mediated") == 5
+    assert kinds.count("spam") == 2 * COPIES and kinds.count("bellp-mediated") == 5
     for v in F.FACTORIAL:
-        assert kinds.count(v) == 4 * len(ROUNDS) * 2
-    assert len(PLAN) == 8 + 5 + 4 * 4 * len(ROUNDS) * 2
+        assert kinds.count(v) == COPIES * len(ROUNDS) * 2
+    assert len(PLAN) == 2 * COPIES + 5 + 4 * COPIES * len(ROUNDS) * 2
     assert all(F.setting_from_name(s.name) == s for s in PLAN)
-    assert [s.name for s in F.plan_factorial(ROUNDS, 4)] == [s.name for s in PLAN]  # seeded
-    assert [s.name for s in PLAN] != [s.name for s in F.plan_factorial(ROUNDS, 4, seed=None)]
+    assert [s.name for s in F.plan_factorial(ROUNDS, COPIES)] == [s.name for s in PLAN]  # seeded
+    assert [s.name for s in PLAN] != [s.name for s in F.plan_factorial(ROUNDS, COPIES, seed=None)]
 
 
 @pytest.mark.parametrize("kwargs, match", [
     ({"preps": ((0, 0), (1, 0))}, "A=|0>"),
     ({"preps": ((0, 0),)}, "A=|0>"),
     ({"copies": 3}, "copies"),
+    ({"copies": 12}, "multiple"),
     ({"rounds": (2,)}, "round counts"),
 ])
 def test_plan_rejects(kwargs, match):
-    args = {"rounds": ROUNDS, "copies": 4, **kwargs}
+    args = {"rounds": ROUNDS, "copies": COPIES, **kwargs}
     with pytest.raises(ValueError, match=match):
         F.plan_factorial(**args)
 
@@ -41,16 +44,24 @@ def test_name_needs_a_copy_number():
         F.setting_from_name("fdnc-fx-gate-k2-0+")
 
 
-def test_pattern():
-    assert F.Setting("fx-gate-mid", 8, 0, 0, instance=3).pattern == ()  # M's state: its last outcome, per shot
-    pats = [F.Setting("fx-idle", 8, 0, 0, instance=t).pattern for t in range(8)]
-    assert all(p[0] == 0 and len(p) == 8 for p in pats)  # M starts in |0>, as when it is measured
-    assert len(set(pats)) > 1  # fixed per copy, different between copies
-    for t in range(8):  # copy t of the three families shares one pattern
-        assert F.Setting("fx-mid", 8, 0, 0, instance=t).pattern == F.Setting("fx-gate", 8, 0, 0, instance=t).pattern \
-            == pats[t]
-    states = [v for t in range(400) for v in F.Setting("fx-gate", 8, 0, 1, instance=t).pattern[1:]]
-    assert abs(np.mean(states) - 0.5) < 0.03  # M in |1> about half of rounds 2..8
+def test_patterns():
+    for v, has_m, has_e in (("fx-gate-mid", 0, 0), ("fx-mid", 0, 1), ("fx-gate", 1, 0), ("fx-idle", 1, 1)):
+        s = F.Setting(v, 6, 0, 0, instance=3)
+        assert len(s.m_pattern) == 6 * has_m and len(s.e_pattern) == 6 * has_e, v
+    for k in (1, 2, 4, 6):
+        n = 2 ** (k - 1)
+        every = sorted((0, *((v >> j) & 1 for j in range(k - 1))) for v in range(n))
+        for sa, sb in A0:
+            idle = [F.Setting("fx-idle", k, sa, sb, instance=t) for t in range(2 * n)]
+            for pats in ([s.m_pattern for s in idle], [s.e_pattern for s in idle]):
+                # the copies run through every pattern equally often (M starts in |0>, no echo in round 1): the
+                # covariance between copies is that of independent fair bits, not of a sample of them
+                assert sorted(pats[:n]) == sorted(pats[n:]) == every
+            for t, s in enumerate(idle):  # M's state shared by fx-gate and fx-idle, B's echo by fx-mid and fx-idle
+                assert F.Setting("fx-gate", k, sa, sb, instance=t).m_pattern == s.m_pattern
+                assert F.Setting("fx-mid", k, sa, sb, instance=t).e_pattern == s.e_pattern
+    idle = [F.Setting("fx-idle", 6, 0, 1, instance=t) for t in range(32)]
+    assert sum(s.m_pattern == s.e_pattern for s in idle) < 4  # shuffled apart, not tied
 
 
 def test_round_ops():
@@ -60,20 +71,21 @@ def test_round_ops():
     for v in F.FACTORIAL:
         s = F.Setting(v, 3, 0, 1, instance=2)
         ops = F.build_ops(s, TRIPLE)
-        pat = s.pattern
+        mp, ep = s.m_pattern, s.e_pattern
         assert sum(op[0] == "cx" for op in ops) == (6 if s.gates else 0)
         assert sum(op[0] == "mid" for op in ops) == (3 if s.mid_measured else 0)
         waits = [op for op in ops if op[0] == "wait"]
-        assert all(op[1] == m for op in waits)
-        assert sorted(op[2] for op in waits) == sorted(([] if s.gates else [F.GATE_FILL] * 3)
+        assert all(op[2:] == (a, m, b) for op in waits)  # all three wait, not M alone behind barriers
+        assert sorted(op[1] for op in waits) == sorted(([] if s.gates else [F.GATE_FILL] * 3)
                                                        + ([] if s.mid_measured else [F.MEAS_CYCLES] * 3))
-        m_x = sum(op == ("x", m) for op in ops)
-        assert m_x == (0 if s.mid_measured else sum(pat[i] != (pat[i - 1] if i else 0) for i in range(3)))
+        m_x = [i for i, op in enumerate(ops) if op == ("x", m)]
+        assert len(m_x) == (0 if s.mid_measured else sum(mp[i] != (mp[i - 1] if i else 0) for i in range(3)))
+        assert all(ops[i + 1] == ("barrier", a, m, b) for i in m_x)  # a pulse of its own, not merged into the CX
         b_x = sum(op == ("x", b) for op in ops) - 1  # B's preparation in |-> is one X
-        assert b_x == (0 if s.gates else sum(pat))  # without CX: the X that CX(M,B) gives B when M is in |1>
+        assert b_x == (0 if s.gates else sum(ep))  # without CX: B's echo by e_pattern
         assert ops[-2:] == [("mz", a, s.n_mid), ("mx", b, s.n_mid + 1)]
         assert s.n_clbits == s.n_mid + 2
-        assert F.circuit(s, TRIPLE).count_ops().get("delay", 0) == len(waits)
+        assert F.circuit(s, TRIPLE).count_ops().get("delay", 0) == 3 * len(waits)
 
 
 def test_echo_count():
@@ -129,7 +141,7 @@ def test_joint_part_lands_in_idle():
     assert parts["idle"]["sigma"] >= 3
     for key in ("measurement", "gates", "together"):
         assert abs(parts[key]["sigma"]) < 3.5, (key, parts[key])
-    assert res.metrics["verdict"].startswith("SOURCE: idle"), res.metrics["verdict"]
+    assert res.metrics["verdict"] == "SOURCE: idle (each at least 3 sigma)", res.metrics["verdict"]
     for v in ("fx-gate-mid", "fx-mid"):  # the model's joint part leaves no trace in M's record
         assert "less than" in res.metrics["record"][v]["reading"], res.metrics["record"][v]
 
@@ -188,11 +200,132 @@ def _joint_only_in(families, monkeypatch):
 
 
 @pytest.mark.parametrize("families, source", [
-    (("fx-gate-mid", "fx-gate"), "SOURCE: gates"),
-    (("fx-gate-mid",), "SOURCE: together"),
-    (("fx-gate-mid", "fx-mid"), "SOURCE: measurement"),
+    (("fx-gate-mid", "fx-gate"), "gates"),
+    (("fx-gate-mid",), "together"),
+    (("fx-gate-mid", "fx-mid"), "measurement"),
 ])
 def test_decomposition_names_the_part(families, source, monkeypatch):
     _joint_only_in(families, monkeypatch)
     res = _run(F.Noise(p2=0.01, p1=0.001, readout=0.02, prep=0.005, idle=0.005, joint=0.02), shots=8000)
-    assert res.metrics["verdict"].startswith(source), res.metrics["verdict"]
+    assert res.metrics["verdict"] == f"SOURCE: {source} (each at least 3 sigma)", res.metrics["verdict"]
+
+
+def _net(echo: np.ndarray) -> np.ndarray:
+    after = np.cumsum(echo[:, ::-1], axis=1)[:, ::-1] - echo
+    return (1 - 2 * (after % 2)).sum(axis=1)
+
+
+def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, joint=None, drift=0.0, burst=(), pa=0.004, pb=0.01):
+    """Outcomes of a run 8 plan drawn from a model, not from stim (stim has no faults that depend on a state):
+    - A and B flip apart every round (pa, pb);
+    - eps: A flips in every round in which M is in |0>, and B's phase turns by phi per unrefocused window: a common
+      cause through M's state and B's echo, no joint event. B's echo is M's state where CX(M,B) ties them (fx-gate-mid
+      per shot, fx-gate by m_pattern), e_pattern where there is no CX;
+    - joint: family -> probability per round that A and B flip together; burst: families whose joint flips come in
+      runs of consecutive shots;
+    - drift: half of the fx-gate-mid circuits get an error rate (A and B apart) growing with k."""
+    rng = np.random.default_rng(seed)
+    joint = joint or {}
+    phi = np.radians(phi_deg)
+    out = []
+    for s in plan:
+        n = shots
+        if s.variant == "spam":
+            b = np.tile(np.array([0, s.sb, s.sb], np.uint8), (n, 1))
+            out.append(b ^ (rng.random((n, 3)) < 0.02).astype(np.uint8))
+            continue
+        if s.variant.startswith("bell"):
+            out.append(rng.integers(0, 2, (n, s.n_clbits)).astype(np.uint8))
+            continue
+        k = s.rounds
+        rec = rng.integers(0, 2, (n, k))
+        meas = np.zeros((n, k), int)
+        meas[:, 1:] = rec[:, :-1]
+        mstate = meas if s.mid_measured else np.tile(np.array(s.m_pattern), (n, 1))
+        echo = mstate if s.gates else np.tile(np.array(s.e_pattern), (n, 1))
+        flip_a = rng.random(n) < 1 - (1 - eps) ** (1 - mstate).sum(axis=1)
+        flip_b = rng.random(n) >= (1 + np.cos(phi * _net(echo))) / 2
+        flip_a ^= rng.random(n) < (1 - (1 - 2 * pa) ** k) / 2
+        flip_b ^= rng.random(n) < (1 - (1 - 2 * pb) ** k) / 2
+        j = joint.get(s.variant, 0.0)
+        if s.variant in burst:
+            on = np.repeat(rng.random(n // 64 + 1) < 0.02, 64)[:n]
+            both = on & (rng.random(n) < 1 - (1 - 25 * j) ** k)
+        else:
+            both = rng.random(n) < 1 - (1 - j) ** k
+        if drift and s.variant == "fx-gate-mid":
+            r = drift * k * (rng.random() < 0.5)
+            flip_a ^= rng.random(n) < r
+            flip_b ^= rng.random(n) < r
+        a_bit = (flip_a ^ both).astype(np.uint8)
+        b_bit = (flip_b ^ both).astype(np.uint8) ^ np.uint8(s.sb)
+        out.append(np.hstack(([rec.astype(np.uint8)] if s.mid_measured else []) + [a_bit[:, None], b_bit[:, None]]))
+    return out
+
+
+def test_common_cause_through_m_and_b_echo_is_not_together():
+    """A depends on M's state, B's phase on its echo, no joint event (the first review's toy). B's echo goes with M's
+    state only where CX(M,B) ties them, and the copies run through every pattern: the full round and CX with M waiting
+    see the same covariance, and nothing lands in 'together'."""
+    plan = F.plan_factorial((1, 2, 4), 8)
+    res = F.analyze(plan, _synthetic(plan, 16384, 1, eps=0.01, phi_deg=30), (4, 2, 5), window=4096)
+    gm, gate = res.metrics["fx-gate-mid"], res.metrics["fx-gate"]
+    assert gm["lam"] > 5 * gm["lam_se"]
+    assert abs(gm["lam"] - gate["lam"]) < 3 * math.hypot(gm["lam_se"], gate["lam_se"])
+    assert abs(res.metrics["parts"]["together"]["sigma"]) < 2
+    assert "together" not in res.metrics["verdict"], res.metrics["verdict"]
+
+
+ALL = dict.fromkeys(F.FACTORIAL, 0.003)
+
+
+@pytest.mark.parametrize("copies, shots, kwargs, verdict", [
+    (8, 16384, {}, r"NOT REPLICATED: lam of the full round is [+-]\d\.\d sigma \(needs >= 3\): there is nothing to "
+                   r"decompose"),
+    (8, 16384, {"joint": {"fx-gate-mid": 0.004, "fx-mid": 0.004, "fx-gate": 0.004}},
+     r"SOURCE: measurement \+ gates \(each at least 3 sigma\); below zero at 3 sigma: together"),
+    (8, 16384, {"joint": {"fx-gate-mid": 0.00015, "fx-mid": 0.000075, "fx-gate": 0.000075, "fx-idle": 0.0000375}},
+     r"NOT LOCALISED: no part of lam reaches 3 sigma"),
+    (16, 8192, {"joint": ALL, "drift": 0.01},
+     r"NO VERDICT: identical copies \(CX \+ M measured\) drift together between circuits .*"),
+    (8, 16384, {"joint": ALL, "burst": ("fx-idle",)},
+     r"NO VERDICT on the decomposition: idle, measurement, gates, together withheld \(above\)"),
+    (8, 16384, {"joint": ALL, "burst": ("fx-gate-mid",)},
+     r"NO VERDICT: the full round \(CX \+ M measured\) is blocked or has no fit: outcomes correlate across "
+     r"consecutive shots .*"),
+], ids=["none", "negative-part", "spread-thin", "drift", "burst-idle", "burst-full-round"])
+def test_verdict_branches(copies, shots, kwargs, verdict):
+    plan = F.plan_factorial((1, 2, 4), copies)
+    res = F.analyze(plan, _synthetic(plan, shots, 1, **kwargs), (4, 2, 5), window=4096)
+    assert re.fullmatch(verdict, res.metrics["verdict"]), res.metrics["verdict"]
+
+
+def test_record_model_echo_columns_only_where_the_record_is_the_echo():
+    mm = np.random.default_rng(1).integers(0, 2, (500, 4)).astype(float)
+    assert F._record_design(mm, echo=False).shape[1] == 1 + 4 + 3
+    assert F._record_design(mm).shape[1] > 1 + 4 + 3
+
+
+def test_from_run_use_rounds_on_a_factorial_run(tmp_path, monkeypatch, capsys):
+    """Rule 4 of the plan: if a family decays at the longest k, --from-run ... --use-rounds drops it."""
+    from collections import Counter
+
+    from qlab import cli
+    from qlab import experiments as X
+    from qlab.backends import Execution, RunResult
+
+    monkeypatch.setenv("QLAB_RUNS_DIR", str(tmp_path))
+    exp = X.fdnc(TRIPLE, [1, 2, 3], preps=((0, 0), (0, 1)), phase_bell=True, factorial=4)
+    sets = [F.setting_from_name(n) for n in exp.meta["settings"]]
+    strings = []
+    for b in F.simulate(sets, TRIPLE, TUNA_LIKE, 3000, seed=2):
+        raw = (b[:, ::-1].astype(np.uint8) + ord("0")).tobytes().decode()
+        strings.append([raw[i:i + b.shape[1]] for i in range(0, len(raw), b.shape[1])])
+    ex = Execution("qi:Tuna-9", "Tuna-9", True, [RunResult(dict(Counter(st)), st) for st in strings], ["1"])
+    path = cli._save(exp, ex, None)
+    capsys.readouterr()
+    assert cli.main(["fdnc", "--from-run", str(path), "--use-rounds", "1,2"]) == 0
+    out = capsys.readouterr().out
+    assert "k=2:" in out and "k=3" not in out
+    assert cli.main(["fdnc", "--from-run", str(path), "--use-rounds", "1,4"]) == 2
+    assert "this run has k in [1, 2, 3]" in capsys.readouterr().err

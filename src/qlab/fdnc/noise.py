@@ -59,7 +59,7 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
                 add("DEPOLARIZE1", [q for q in active if q != args[0]], noise.idle)
         elif kind == "joint":
             add("DEPOLARIZE2", args, noise.joint * 15 / 16)
-        elif kind == "wait":  # run 8: M waits as long as it would be measured (or as the CX), the others with it
+        elif kind == "wait":  # run 8: A, M, B wait as long as M's measurement (or the CX) would take
             add("DEPOLARIZE1", list(active), noise.idle)
         elif kind != "barrier":
             raise ValueError(f"unknown op {op}")

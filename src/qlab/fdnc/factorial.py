@@ -1,8 +1,8 @@
 """Run 8 (docs/kalai/run-8.md): what the joint part of the untwirled copies needs. Four families of copies, A=|0>:
-with or without CX(A,M) and CX(M,B), with M measured or waiting as long instead (Setting.pattern keeps M's state and
-B's echo distributed alike). lam of each family; lam of the full round split into four parts (idle, what M's
-measurement adds, what the CX add, what they add only together); and, where M is measured, lam given a linear model
-of M's own record."""
+with or without CX(A,M) and CX(M,B), with M measured or A, M, B waiting as long instead (Setting.m_pattern and
+e_pattern keep M's state and B's echo distributed alike, and tied to each other only where CX(M,B) ties them). lam of
+each family; lam of the full round split into four parts (idle, what M's measurement adds, what the CX add, what they
+add only together); and, where M is measured, lam given a linear model of M's own record."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ LABELS = {"fx-gate-mid": "CX + M measured", "fx-mid": "M measured, no CX", "fx-g
           "fx-idle": "no CX, M waits"}
 # lam(CX + M measured) = idle + measurement + gates + together: each part a combination of the families' lam
 PARTS = (
-    ("idle", "idle: A and B wait, M waits (no CX, no measurement)", {"fx-idle": 1}),
+    ("idle", "idle: A, M and B wait (no CX, no measurement)", {"fx-idle": 1}),
     ("measurement", "M's measurement adds (no CX): lam(M measured, no CX) - lam(idle)", {"fx-mid": 1, "fx-idle": -1}),
     ("gates", "the CX add (M waits): lam(CX, M waits) - lam(idle)", {"fx-gate": 1, "fx-idle": -1}),
     ("together", "only together: lam(CX + M measured) - lam(M measured) - lam(CX, M waits) + lam(idle)",
@@ -67,25 +67,27 @@ def _echo_count(mm: np.ndarray) -> np.ndarray:
     return (1 - 2 * (after % 2)).sum(axis=1)
 
 
-def _record_design(mm: np.ndarray) -> np.ndarray:
-    """A linear model of M's record: a constant, every outcome, every product of consecutive outcomes, and one column
-    per value of B's net echo count (_echo_count; the main known path from M's record to x_B, through B's phase).
-    Columns may be collinear: _given_record counts the rank."""
+def _record_design(mm: np.ndarray, echo: bool = True) -> np.ndarray:
+    """A linear model of M's record: a constant, every outcome, every product of consecutive outcomes, and with echo
+    one column per value of B's net echo count (_echo_count; in fx-gate-mid the main known path from M's record to
+    x_B, through B's phase; in fx-mid B's echo follows e_pattern, not the record). Columns may be collinear:
+    _given_record counts the rank."""
     k = mm.shape[1]
     cols = [np.ones(len(mm))] + [mm[:, i] for i in range(k)] + [mm[:, i] * mm[:, i + 1] for i in range(k - 1)]
-    e = _echo_count(mm.astype(np.int64))
-    cols += [(e == v).astype(np.float64) for v in np.unique(e)[1:]]
+    if echo:
+        e = _echo_count(mm.astype(np.int64))
+        cols += [(e == v).astype(np.float64) for v in np.unique(e)[1:]]
     return np.column_stack(cols).astype(np.float64)
 
 
-def _given_record(z: np.ndarray, x: np.ndarray, mm: np.ndarray) -> tuple[float, float]:
+def _given_record(z: np.ndarray, x: np.ndarray, mm: np.ndarray, echo: bool = True) -> tuple[float, float]:
     """(raw, given M's record) covariance of z and x in one circuit, both / (<z><x>). Given the record: z and x each
     regressed on _record_design (least squares), covariance of the residuals with n - rank in the denominator. This
     removes a common cause through what the model of the record predicts (A and B flipping apart, each depending on
     M); a joint event that is merely likelier with some record stays."""
     zx = z.mean() * x.mean()
     raw = float(np.cov(z, x)[0, 1]) / zx
-    d = _record_design(mm.astype(np.float64))
+    d = _record_design(mm.astype(np.float64), echo)
     rz = z - d @ np.linalg.lstsq(d, z, rcond=None)[0]
     rx = x - d @ np.linalg.lstsq(d, x, rcond=None)[0]
     return raw, float(rz @ rx) / (len(z) - np.linalg.matrix_rank(d)) / zx
@@ -120,7 +122,7 @@ def stuck_run(k: int) -> int:
 
 
 def _stuck_split(z: np.ndarray, x: np.ndarray, mm: np.ndarray) -> tuple[float, float, float, float]:
-    """(share of stuck shots, its value for independent fair-coin outcomes with this record's P(1), cov/<zx> in the
+    """(share of stuck shots, its value for independent outcomes with this record's P(1), cov/<zx> in the
     stuck shots, in the rest). A joint event that leaks M (and leaves it reading 1) would put its covariance in the
     stuck shots."""
     k = mm.shape[1]
@@ -175,7 +177,7 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
         if s.variant != variant:
             continue
         z, x = _zx(s, arr, "B")
-        by_cell.setdefault((s.rounds, s.sa, s.sb), {})[s.instance] = _given_record(z, x, arr[:, :s.n_mid])
+        by_cell.setdefault((s.rounds, s.sa, s.sb), {})[s.instance] = _given_record(z, x, arr[:, :s.n_mid], variant == IDENTICAL)
         mms[s.rounds].append(arr[:, :s.n_mid])
     series = {name: ({}, {}) for name in ("raw", "given", "diff", "test")}  # name -> (y_k, se_k)
     sizes = {}
@@ -258,8 +260,9 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
 
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly.",
              "Run 8: where the joint part of the untwirled copies comes from. A=|0>; with or without CX(A,M), "
-             "CX(M,B); M measured, or waiting as long (wait 40 cycles = 800 ns); where M is not measured its state, "
-             "and where there is no CX B's echo, follow a pattern per copy.",
+             "CX(M,B); M measured, or A, M and B waiting as long (wait 40 cycles = 800 ns); where M is not measured "
+             "its state, and where there is no CX B's echo, follow patterns per copy, drawn apart (tied only by "
+             "CX(M,B)).",
              "lam = joint flip weight per round: covariance of the mixture of a family's copies, slope over k >= 1, "
              "error from the spread between copies (jackknife).",
              f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]

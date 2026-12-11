@@ -15,7 +15,8 @@ MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 
 
 # Op kinds: ("x", q) ("h", q) ("cx", c, t) ("mid", q, bit) mid-circuit X measurement (H, then Z measure)
-#           ("wait", q, cycles) q idles that many cycles of 20 ns (between barriers: the others wait too)
+#           ("wait", cycles, *qubits) the qubits idle that many cycles of 20 ns (run 8: A, M and B all wait, as in
+#           the calibration of wait(40) against a measurement, docs/whisper/step-5-pause.md)
 #           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
 #           ("pauli", q, "X" | "Y" | "Z") a twirl Pauli
@@ -25,8 +26,9 @@ Op = tuple
 WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twirl, or only I and Z
 
 # Run 8 (docs/kalai/run-8.md): untwirled copies, A=|0>, with or without the CX, with M measured or waiting instead.
-# fx-gate-mid is mediated-barrier. Where M is not measured its state follows a pattern fixed per copy (Setting.pattern);
-# where there is no CX, B gets the X that CX(M,B) would give it, so B's echo is distributed alike in all four.
+# fx-gate-mid is mediated-barrier. Where M is not measured its state follows a pattern fixed per copy (m_pattern); where
+# there is no CX, B gets X as CX(M,B) would give it, by another pattern (e_pattern), so B's echo is distributed alike in
+# all four and goes with M's state only where CX(M,B) ties them.
 FACTORIAL = ("fx-gate-mid", "fx-mid", "fx-gate", "fx-idle")
 MEAS_CYCLES = 40  # 800 ns: as long as a mid-circuit measurement on Tuna-9 (docs/tuna9-notes.md, step 5 of whisper)
 GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A,M) and CX(M,B); an estimate)
@@ -89,17 +91,36 @@ class Setting:
         """M is measured every round and the target is B: the mediated witnesses, mid-only, fx-gate-mid, fx-mid."""
         return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid")
 
+    def _fx_pattern(self, tag: str) -> tuple[int, ...]:
+        """0 in round 1, then the k - 1 bits of one of the 2^(k-1) patterns: copy t takes number t (cyclically) of
+        them, in an order shuffled per tag, k and preparation. With copies a multiple of 2^(k-1) the copies run through
+        every pattern equally often, so the covariance between copies is that of independent fair bits per round, the
+        same as with M measured, not of a sample of them (plan_factorial checks the multiple)."""
+        free = self.rounds - 1
+        order = list(range(2 ** free))
+        random.Random(f"{tag}:k{self.rounds}-{self.sa}{self.sb}").shuffle(order)
+        v = order[self.instance % len(order)]
+        return (0, *((v >> j) & 1 for j in range(free)))
+
     @property
-    def pattern(self) -> tuple[int, ...]:
-        """Run 8, fx-mid, fx-gate, fx-idle: M's state in each round as it would be if M were measured: |0> in round 1
-        (M starts there), then |0> or |1> at random. One pattern per k, preparation and copy number, shared by those
-        three families (copy t of each gets the same). fx-gate and fx-idle put M in that state by X at the start of a
-        round; fx-mid and fx-idle give B the X that CX(M,B) gives it when M is in |1> (B's echo as with the CX).
-        fx-gate-mid has none: there M's state is the outcome of its last measurement, different in every shot."""
-        if not self.factorial or self.variant == "fx-gate-mid":
+    def m_pattern(self) -> tuple[int, ...]:
+        """Run 8, fx-gate and fx-idle (M not measured): M's state in each round as it would be if M were measured, |0>
+        in round 1 (M starts there), then |0> or |1>, each pattern equally often over the copies (_fx_pattern). Fixed
+        per k, preparation and copy number; copy t of the two families gets the same. X at the start of a round puts M there. In fx-gate-mid and fx-mid M's state is the
+        outcome of its last measurement, different in every shot."""
+        if self.variant not in ("fx-gate", "fx-idle"):
             return ()
-        rng = random.Random(f"fdnc-fx:k{self.rounds}-{self.sa}{self.sb}-t{self.instance}")
-        return (0, *(rng.randrange(2) for _ in range(self.rounds - 1)))
+        return self._fx_pattern("fdnc-fx")
+
+    @property
+    def e_pattern(self) -> tuple[int, ...]:
+        """Run 8, fx-mid and fx-idle (no CX): the rounds where B gets an X, distributed as the X that CX(M,B) gives B
+        when M is in |1> (B's echo: B waits in an X eigenstate, so the X turns the sign of the phase it gathers and
+        nothing else). Never in round 1, then each pattern equally often over the copies. Shuffled apart from m_pattern: B's echo goes with M's state
+        exactly where CX(M,B) ties them, in fx-gate-mid and fx-gate, so that tie belongs to the gates part."""
+        if self.variant not in ("fx-mid", "fx-idle"):
+            return ()
+        return self._fx_pattern("fdnc-fx-echo")
 
     @property
     def n_mid(self) -> int:
@@ -219,6 +240,9 @@ def plan_factorial(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[
         raise ValueError("need at least two round counts >= 1, e.g. 1,2")
     if copies < COPIES_MIN:
         raise ValueError(f"need at least {COPIES_MIN} copies per cell: the error comes from their spread")
+    if any(copies % 2 ** (k - 1) for k in rounds):
+        raise ValueError(f"copies ({copies}) must be a multiple of 2^(k-1) for every k in {rounds}: the copies run "
+                         "through every pattern of M's state and B's echo equally often (Setting.m_pattern)")
     out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
     out += [Setting(v, k, sa, sb, instance=t) for v in FACTORIAL for k in rounds for sa, sb in preps
             for t in range(copies)]
@@ -279,18 +303,18 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
     o.append(("barrier", a, m, b))
     rng = random.Random(s.twirl_seed) if s.variant in ("twirled", "probe") else None
     window_a = "XY" if s.variant == "probe" else s.window_a  # same draws as "IZ": I -> X, Z -> Y
-    pat = s.pattern
+    mp, ep = s.m_pattern, s.e_pattern
     for i in range(s.rounds):
         if s.factorial:
-            if pat and not s.mid_measured and pat[i] != (pat[i - 1] if i else 0):
-                o.append(("x", m))  # fx-gate, fx-idle: M in the pattern's state for this round
-            if pat and not s.gates and pat[i]:
-                # fx-mid, fx-idle: the X that CX(M,B) gives B when M is in |1>. B waits in an X eigenstate, so it
-                # changes nothing but the sign of the phase B gathers: the same echo as in the families with CX
-                o.append(("x", b))
-            o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", m, GATE_FILL)]
+            if mp and mp[i] != (mp[i - 1] if i else 0):
+                # fx-gate, fx-idle: M into m_pattern's state for this round, a pulse of its own in both (the barrier
+                # keeps the transpiler from merging it into the CX): M's X pulses go with "M not measured"
+                o += [("x", m), ("barrier", a, m, b)]
+            if ep and ep[i]:
+                o.append(("x", b))  # fx-mid, fx-idle: B's echo by e_pattern, apart from M's state
+            o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", GATE_FILL, a, m, b)]
             o.append(("barrier", a, m, b))
-            o += [("mid", m, i)] if s.mid_measured else [("wait", m, MEAS_CYCLES)]
+            o += [("mid", m, i)] if s.mid_measured else [("wait", MEAS_CYCLES, a, m, b)]
             o.append(("joint", a, b))
         elif s.variant == "mid-only":
             o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
@@ -350,7 +374,8 @@ def circuit(s: Setting, triple: Sequence[int]):
         elif kind == "pauli":
             getattr(qc, args[1].lower())(args[0])
         elif kind == "wait":
-            qc.delay(args[1], args[0], unit="dt")  # cQASM wait(n): n cycles of 20 ns on Tuna-9
+            for q in args[1:]:
+                qc.delay(args[0], q, unit="dt")  # cQASM wait(n): n cycles of 20 ns on Tuna-9
         elif kind != "joint":
             raise ValueError(f"unknown op {op}")
     return qc

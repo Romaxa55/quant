@@ -183,7 +183,7 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     probe, probe_rounds: probes of that many twirled instances per k in probe_rounds and preparation, with A's window
     Pauli flipped (A waits for M's measurement in |1 - sa>): B's error as a function of A's state (docs/kalai/run-7c.md).
     factorial: run 8 (docs/kalai/run-8.md), that many copies per k and preparation of each of four families (with or
-    without the CX, M measured or waiting as long), A=|0> only.
+    without the CX, M measured or A, M, B waiting as long), A=|0> only.
     """
     triple = F.check_triple(triple)
     if sum((mid_barrier, mid_only, twirl > 0, factorial > 0)) > 1:
@@ -228,11 +228,12 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
                                  "instances with A's window Pauli flipped (B's error as a function of A's state)")
     if factorial:
         extra["witness"] = (f"run 8: {factorial} untwirled copies per k and preparation of fx-gate-mid, fx-mid, "
-                            "fx-gate, fx-idle (with or without CX(A,M), CX(M,B); M measured or waiting "
-                            f"{F.MEAS_CYCLES} cycles; M's state and B's echo by a pattern per copy where M is not "
-                            "measured or there is no CX); spam copies; no direct gate")
+                            "fx-gate, fx-idle (with or without CX(A,M), CX(M,B); M measured or A, M, B waiting "
+                            f"{F.MEAS_CYCLES} cycles; M's state by a pattern per copy where M is not measured, B's echo "
+                            "by another where there is no CX); spam copies; no direct gate")
         extra["factorial"] = {"copies": factorial, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
-                              "patterns": {s.name: "".join(map(str, s.pattern)) for s in settings if s.pattern}}
+                              "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
+                              "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
     title = ("where the joint part comes from: CX and M's measurement, each on or off" if factorial
              else "mediated CNOT with and without a barrier before M's measurement" if mid_barrier
              else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only

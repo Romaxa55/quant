@@ -136,7 +136,7 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--factorial", type=int, default=0, metavar="N",
                    help="run 8 (docs/kalai/run-8.md), needs --phase-robust-bell and --preps 0+,0-: N untwirled copies "
                         f"per k and preparation (>= {F.COPIES_MIN}) of four families: with or without CX(A,M), "
-                        "CX(M,B), and with M measured or waiting as long; lam of the full round split into idle, "
+                        "CX(M,B), and with M measured or A, M, B waiting as long; lam of the full round split into idle, "
                         "measurement, gates and together")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),

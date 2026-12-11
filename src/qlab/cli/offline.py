@@ -214,7 +214,7 @@ def _fdnc_from_run(args) -> int:
         note = None
         if args.use_rounds:
             rounds = sorted(set(_ints(args.use_rounds)))
-            have = sorted({s.rounds for s in settings if s.variant in F.WITNESSES})
+            have = sorted({s.rounds for s in settings if s.variant in (*F.WITNESSES, *F.FACTORIAL)})
             if not set(rounds) <= set(have):
                 raise ValueError(f"--use-rounds {rounds}: this run has k in {have}")
             settings, bits = F.select_rounds(settings, bits, rounds)
