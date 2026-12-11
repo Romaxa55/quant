@@ -167,3 +167,35 @@ def test_listen_cli_picks_one_record_with_its_shots(tmp_path, capsys):
     assert capsys.readouterr().out.splitlines()[1:] == M.analyze_rng(shots)[0]
     assert main(["listen", "--repeat", "--from-run", str(run)]) == 2
     assert "not a run of these microphone circuits" in capsys.readouterr().err
+
+
+def test_von_neumann_cannot_be_tested_on_a_constant_qubit():
+    shots = _rng_shots(seed=11, plant=False)
+    for s in shots:
+        s[:, 4] = False  # q4 never reads 1: von Neumann gives it no output at all
+    _, m = M.analyze_rng(shots)
+    vn = m["rng-h"]["vn"]
+    assert not vn["pass"] and vn["verdict"].startswith("CANNOT") and "q4 copy 1 (0)" in vn["verdict"]
+
+
+def test_a_counted_part_without_a_sign_is_mixed_and_targets_name_the_rule_bits():
+    rule = M.REPEATS[0]
+    for stat in (0.0, float("nan"), None):
+        assert M.rule_verdict(rule, [{"gain": 40.0, "stat": stat}] * 2) == "MIXED"
+    s = np.zeros((N, 3), bool)
+    s[: N // 4, 2] = True  # bit 2 varies on the first half; bits 0 and 1 are constant there
+    assert M._targets(s, rule) == [0, 1, 2]
+    assert M._targets(s, M.REPEATS[4]) == [2, 9]
+
+
+def test_from_run_refuses_a_run_recorded_with_other_rules(tmp_path, capsys):
+    from qlab.cli import main
+
+    shots, exp = _rng_shots(), X.listen_rng()
+    meta = json.loads(json.dumps(exp.meta))
+    meta["rules"]["rule_bits"] += 1
+    run = tmp_path / "rng.json"
+    run.write_text(json.dumps({"experiment": "listen-rng", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": [{} for _ in shots], "meta": meta, "shots": [F.pack(s) for s in shots]}))
+    assert main(["listen", "--rng", "--from-run", str(run)]) == 2
+    assert "other rules" in capsys.readouterr().err

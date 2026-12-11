@@ -46,6 +46,7 @@ FOUND_MIN = 3  # of RNG_COPIES copies
 BIAS_Z = 5.0
 MONOBIT_Z = 4.0
 CROSS_Z = 4.5
+VN_MIN = 1024  # fewer output bits than this on a qubit in a copy: von Neumann cannot be tested there
 TEMPORAL = ("memory", "drift", "tones")  # structure in time: what the two generators are compared on
 REPEAT_TRIPLE = (4, 2, 5)
 REPEAT_COPIES = 2
@@ -54,6 +55,14 @@ NOTE_BIT = 0  # q4: the bit of bellp-direct-ZZ whose note record 1 and the archi
 WAITS = (5, 10, 15)  # cycles of 20 ns before the readout
 NOTE_ROUNDS = ((0, 5), (10, 15))  # the note circuits in round 1 and round 2 (0: the base)
 CYCLE_NS = 20
+
+
+def rules() -> dict:
+    """The thresholds the verdicts use: kept in the run file, so a re-analysis with other rules is refused."""
+    return {"rule_bits": D.RULE_BITS, "min_var": D.MIN_VAR, "lags": D.LAGS, "drift_alpha": D.DRIFT_ALPHA,
+            "tone_line_p": D.LINE_P, "max_tones": D.MAX_TONES, "tone_min": D.TONE_MIN, "lockin": D.LOCKIN,
+            "found_min": FOUND_MIN, "bias_z": BIAS_Z, "monobit_z": MONOBIT_Z, "cross_z": CROSS_Z, "vn_min": VN_MIN,
+            "note_bit": NOTE_BIT, "note_line_p": L.LINE_P, "note_bins": L.NOTE_BINS, "drift_band": L.DRIFT_BAND}
 
 
 @dataclass(frozen=True)
@@ -176,11 +185,11 @@ def _rng_kind(kind: str, streams: list[np.ndarray]) -> tuple[list[str], dict]:
     pooled = np.concatenate(streams)
     p1 = pooled.mean(axis=0)
     z = (p1 - 0.5) / math.sqrt(0.25 / big_n)
-    hmin = [-math.log2(max(p, 1 - p)) for p in p1]
+    hmin = [max(0.0, -math.log2(max(p, 1 - p))) for p in p1]
     words = pooled.astype(np.int64) @ (1 << np.arange(WIDTH))
     wc = np.bincount(words, minlength=1 << WIDTH)
     top = int(np.argmax(wc))
-    h_word = -math.log2(wc[top] / big_n)
+    h_word = max(0.0, -math.log2(wc[top] / big_n))
     top_s = "".join("1" if top >> j & 1 else "0" for j in range(WIDTH))
     out.append(f"  share of ones over {len(streams)} x {streams[0].shape[0]} shots (z against 1/2; min-entropy per bit):")
     out.append("    " + ", ".join(f"q{j} {p1[j]:.4f} ({z[j]:+.1f}; {hmin[j]:.3f})" for j in range(WIDTH)))
@@ -229,15 +238,18 @@ def _rng_kind(kind: str, streams: list[np.ndarray]) -> tuple[list[str], dict]:
     cross: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
     vn_bits: dict[int, list[np.ndarray]] = {j: [] for j in range(WIDTH)}
     vn_mem: dict[int, list[float]] = {j: [] for j in range(WIDTH)}
+    short: list[tuple[int, int, int]] = []  # (copy, qubit, output bits) below VN_MIN
     for c, s in enumerate(streams, start=1):
         outs = {}
         for j in range(WIDTH):
             bits, idx = D.von_neumann(s[:, j])
             outs[j] = (bits, idx)
             vn_bits[j].append(bits)
-            if bits.size:
-                mono.append((c, j, (bits.mean() - 0.5) / math.sqrt(0.25 / bits.size), bits.size))
-            r = D.decompile(bits[:, None], targets=[0]) if bits.size >= 1024 else None
+            if bits.size < VN_MIN:
+                short.append((c, j, int(bits.size)))
+                continue
+            mono.append((c, j, (bits.mean() - 0.5) / math.sqrt(0.25 / bits.size), bits.size))
+            r = D.decompile(bits[:, None], targets=[0])
             if r is not None and 0 in r["bits"]:
                 b = r["bits"][0]
                 vn_mem[j].append(b["mem"])
@@ -253,11 +265,11 @@ def _rng_kind(kind: str, streams: list[np.ndarray]) -> tuple[list[str], dict]:
                     cross.setdefault((j, k), []).append((phi, phi * math.sqrt(a_i.size), int(a_i.size)))
     pooled_mono = []
     for j in range(WIDTH):
-        allb = np.concatenate(vn_bits[j])
+        allb = np.concatenate([b for b in vn_bits[j] if b.size >= VN_MIN] or [np.zeros(0, bool)])
         pooled_mono.append((j, (allb.mean() - 0.5) / math.sqrt(0.25 / allb.size) if allb.size else math.nan,
                             int(allb.size)))
     bad_mono = [m for m in mono if abs(m[2]) >= MONOBIT_Z] + [(0, j, zz, nn) for j, zz, nn in pooled_mono
-                                                              if abs(zz) >= MONOBIT_Z]
+                                                              if nn and abs(zz) >= MONOBIT_Z]
     bad_cross = [(j, k, phi, zz, nn) for (j, k), rows in cross.items() for phi, zz, nn in rows if abs(zz) >= CROSS_Z]
     worst = max(((j, k, phi, zz, nn) for (j, k), rows in cross.items() for phi, zz, nn in rows),
                 key=lambda t: abs(t[3]), default=None)
@@ -281,6 +293,9 @@ def _rng_kind(kind: str, streams: list[np.ndarray]) -> tuple[list[str], dict]:
             why.append(f"{len(bad_cross)} qubit pairs related at {CROSS_Z:g} sigma ("
                        + ", ".join(f"q{j}-q{k}" for j, k, _, _, _ in bad_cross[:6]) + ")")
         vn_verdict = "STRUCTURE LEFT AFTER VON NEUMANN: " + "; ".join(why)
+    elif short:
+        vn_verdict = (f"CANNOT be tested: fewer than {VN_MIN} output bits on "
+                      + ", ".join(f"q{j} copy {c} ({nb})" for c, j, nb in short))
     else:
         vn_verdict = "VON NEUMANN PASSES these tests (no part, no share off, no pair related)"
     out.append(f"  von Neumann verdict: {vn_verdict}")
@@ -298,7 +313,8 @@ def _rng_kind(kind: str, streams: list[np.ndarray]) -> tuple[list[str], dict]:
         "parts": {f"q{j} {p}": {"copies": counts[(j, p)], "verdict": _count_verdict(counts[(j, p)]),
                                 "gains": found[(j, p)]} for j, p in seen},
         "raw_key": not (off or seen), "raw_verdict": raw_verdict,
-        "vn": {"pass": not (vn_parts or bad_mono or bad_cross), "verdict": vn_verdict, "parts": vn_parts,
+        "vn": {"pass": not (vn_parts or bad_mono or bad_cross or short), "verdict": vn_verdict, "parts": vn_parts,
+               "short": [list(t) for t in short],
                "share_z": {f"q{j}": zz for j, zz, _ in pooled_mono},
                "worst_pair": list(worst[:2]) + [worst[2], worst[3]] if worst else None,
                "memory_where_raw_remembers": {f"q{j}": vn_mem[j] for j in mem_q}},
@@ -321,7 +337,11 @@ def analyze_rng(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
     cmp = "MORE" if a > b else ("FEWER" if a < b else "THE SAME")
     lines.append(f"rng-wait against rng-h, (qubit, part) with structure in time ({', '.join(TEMPORAL)}) found or seen "
                  f"sometimes: {cmp} ({a} against {b})")
-    metrics["compare"] = {"verdict": cmp, "rng-wait": a, "rng-h": b}
+    split = {kind: {"memory and drift": sum(p in ("memory", "drift") for p in (t.split()[1] for t in metrics[kind]["temporal"])),
+                    "tones": sum(t.endswith(" tones") for t in metrics[kind]["temporal"])} for kind in RNG_KINDS}
+    lines.append("  descriptive, by part: " + "; ".join(f"{kind} memory and drift {v['memory and drift']}, tones {v['tones']}"
+                                                   for kind, v in split.items()))
+    metrics["compare"] = {"verdict": cmp, "rng-wait": a, "rng-h": b, "split": split}
     return lines, metrics
 
 
@@ -408,15 +428,17 @@ def analyze_repeat(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
     base = found.get(0)
     if base is not None and all(w in found for w in WAITS):
         kind, mis = L.pad_shifts(base, found, n, steps=WAITS)
-        _, _, step = L.pad_step(base, found, n, steps=WAITS)
         t = WAITS[0] * CYCLE_NS
         verdict = {"linear": f"LINEAR: the pauses move the note by the same step per {WAITS[0]} cycles ({t} ns): the "
                              "shot's time moves it, no pulse needed",
-                   "did not move": f"DID NOT MOVE: pauses of {t}-{WAITS[-1] * CYCLE_NS} ns leave the note where it was",
+                   "did not move": f"DID NOT MOVE: pauses of {t}-{WAITS[-1] * CYCLE_NS} ns leave the note where it was "
+                                   f"(also what frac(F x T) gives if F is within about 50 Hz of a multiple of "
+                                   f"{1e3 / t:g} MHz, or if the server skipped the wait)",
                    "unresolved": "UNRESOLVED: the note moves by a few bins only, too little to tell steps from an "
                                  "offset",
                    "not linear": "NOT LINEAR: the pauses move the note, but not by equal steps"}[kind]
         verdict += f" (mismatch {mis})"
+        step = L.pad_step(base, found, n, steps=WAITS)[2] if kind == "linear" else None
         if kind == "linear":
             frac = step / n
             lines.append(f"  descriptive: the step is {step:+d} bins ({frac:+.6f} cycles/shot) per {t} ns; if the note "

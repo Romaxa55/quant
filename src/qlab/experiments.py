@@ -304,7 +304,7 @@ def listen_rng() -> Experiment:
                       transpile={"optimization_level": 1, "initial_layout": list(range(M.WIDTH)),
                                  "routing_method": "none"},
                       meta={"circuits": [qc.name for qc in circuits], "copies": M.RNG_COPIES,
-                            "wait_cycles": M.RNG_WAIT, "width": M.WIDTH,
+                            "wait_cycles": M.RNG_WAIT, "width": M.WIDTH, "rules": M.rules(),
                             "counts_format": "classical bit j = qubit j (bitstrings: bit 0 rightmost)"})
 
 
@@ -320,7 +320,7 @@ def listen_repeat() -> Experiment:
     return Experiment("listen-repeat", circuits, analyze, shots=M.SHOTS, memory=True, save_shots=True,
                       transpile=F.transpile_options(M.REPEAT_TRIPLE),
                       meta={"circuits": [qc.name for qc in circuits], "triple": list(M.REPEAT_TRIPLE),
-                            "copies": M.REPEAT_COPIES, "waits": list(M.WAITS),
+                            "copies": M.REPEAT_COPIES, "waits": list(M.WAITS), "rules": M.rules(),
                             "repeats": [{"name": r.name, "bit": r.bit, "part": r.part, "sign": r.sign}
                                         for r in M.REPEATS],
                             "counts_format": "as in fdnc: classical bit j of each program"})

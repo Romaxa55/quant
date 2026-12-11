@@ -140,7 +140,7 @@ def decompile(S: np.ndarray, targets: Sequence[int] | None = None) -> dict | Non
         link = {}
         for i in targets:
             if i < j:
-                a = S[n_train:, i]
+                a = S[n_train:, i].astype(bool)
                 if 0 < a.mean() < 1:
                     phi = float(np.corrcoef(a.astype(float), test)[0, 1])
                     link[i] = (phi, float(test[a].mean() - test[~a].mean()))

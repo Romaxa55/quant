@@ -41,8 +41,8 @@ def _phone_from_run(args, exp: X.Experiment) -> int:
 
 LISTEN_OFFLINE = {  # experiment -> (meta keys that must match the code, analysis of the packed shots)
     "listen-replay": (("triple", "notes", "pads", "copies"), L.analyze_replay),
-    "listen-rng": (("copies", "wait_cycles", "width"), M.analyze_rng),
-    "listen-repeat": (("triple", "copies", "waits", "repeats"), M.analyze_repeat),
+    "listen-rng": (("copies", "wait_cycles", "width", "rules"), M.analyze_rng),
+    "listen-repeat": (("triple", "copies", "waits", "repeats", "rules"), M.analyze_repeat),
 }
 
 
