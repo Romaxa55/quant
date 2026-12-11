@@ -113,7 +113,7 @@ def test_padding_outcomes():
 
 def test_pad_rule_edge_cases():
     n, b = L.REPLAY_SHOTS, 52103
-    for shifts in ((0, 0, 3), (3, 3, 3), (4, 4, 4), (1, 2, 4)):  # a few bins: never LINEAR
+    for shifts in ((0, 0, 3), (3, 3, 3), (4, 4, 4), (1, 2, 4), (3, 0, 0), (-3, 0, 3), (3, -3, 3), (2, 0, -3)):
         assert L.pad_shifts(b, {p: b + d for p, d in zip(L.PADS, shifts, strict=True)}, n)[0] == "unresolved"
     through = {p: L.fold(b + d, n) for p, d in zip(L.PADS, (20000, 40000, 60000), strict=True)}  # past Nyquist
     assert L.pad_shifts(b, through, n) == ("linear", 0)
@@ -131,6 +131,17 @@ def test_parallelogram_is_symmetric_in_the_pairs():
             lines[mediated] = L.fold(-12808 + d, n) if direct.endswith("YY") else base[direct] + d
         assert L.parallelogram(lines, n) == (10898, 6)
     assert L.spread((5, 5, 10), n) == (5, 7) and L.spread((n - 2, 1, 3), n) == (5, 0)
+
+
+def test_moved_notes_with_one_q4_line_missing():
+    shots = _replay_shots(offset=777)
+    rng = np.random.default_rng(11)
+    for i, qc in enumerate(L.replay_plan()):
+        if qc.name.endswith("-fdnc-bellp-mediated-XY"):
+            shots[i][:, 1] = rng.random(shots[i].shape[0]) < 0.5
+    lines, _ = L.analyze_replay(shots)
+    assert "CANNOT" in lines[-3] and "fdnc-bellp-mediated-XY bit 1" in lines[-3]
+    assert "parallelogram cannot be tested (no line in fdnc-bellp-mediated-XY bit 1)" in lines[-1]
 
 
 def test_a_pad_without_a_line_cannot_be_tested():

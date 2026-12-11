@@ -157,6 +157,8 @@ def pad_shifts(base: int, found: dict[int, int], n: int) -> tuple[str, int]:
     """'did not move', 'unresolved' (a step of a few bins), 'linear' or 'not linear', and the mismatch in bins."""
     if all(abs(found[p] - base) <= NOTE_BINS for p in PADS):
         return "did not move", max(abs(found[p] - base) for p in PADS)
+    if all(abs(found[p] - base) <= 2 * NOTE_BINS for p in PADS):
+        return "unresolved", max(abs(found[p] - base) for p in PADS)  # a jitter of a few bins: neither still nor steps
     first, rest = PADS[0], PADS[1:]
     best: tuple[bool, int, int] | None = None
     for s1 in (1, -1):
@@ -289,8 +291,11 @@ def analyze_replay(shots: Sequence[np.ndarray]) -> tuple[list[str], dict]:
             whole.append(name)
     if len(whole) == len(NOTES):
         notes_verdict = "REPEATED: every program plays its archived note on every bit"
-    elif repeated == 0 and metrics["parallelogram"]["holds"] is None:
+    elif repeated == 0 and not par:
         notes_verdict = "NOT repeated: none of the archive's notes is there, and q4 has no line to compare either"
+    elif repeated == 0 and metrics["parallelogram"]["holds"] is None:
+        notes_verdict = ("NOT repeated: none of the archive's notes is there, and the parallelogram cannot be tested "
+                         "(no line in " + ", ".join(metrics["parallelogram"]["missing"]) + ")")
     elif repeated == 0:
         notes_verdict = ("NOT repeated: none of the archive's notes is there (they move if F or the timing changed; "
                          "the parallelogram says whether the structure stayed)")
