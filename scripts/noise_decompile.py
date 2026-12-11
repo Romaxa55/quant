@@ -39,6 +39,8 @@ LAGS = 3
 DRIFT_ALPHA = 1 / 256
 LINE_P = 1e-6  # a spectral line on the first half is used if its power beats this, Bonferroni over the bins
 MAX_TONES = 3
+TONE_MIN = 0.005  # cycles/shot: slower lines belong to the drift part (as in the microphone's rule)
+RULE_BITS = 15  # a rule is listed if it saves at least this many bits on the held-out half (coin null: max ~12)
 LOCKIN = 4096  # a tone's amplitude and phase at shot t are taken from the 4096 shots before t
 PARTS = ("chain", "memory", "drift", "tones")
 
@@ -52,13 +54,12 @@ def circuit_names(data: dict) -> list[str]:
 
 
 def load(path: str):
-    data = json.load(open(path))
+    with open(path) as fh:
+        data = json.load(fh)
     if not isinstance(data, dict) or not data.get("shots") or "bits_b64" not in data["shots"][0]:
         return None
     shots = [F.unpack(s) for s in data["shots"]]
-    shape = Counter(s.shape for s in shots).most_common(1)[0][0]
-    keep = [(n, s) for n, s in zip(circuit_names(data), shots, strict=False) if s.shape == shape]
-    return data, keep
+    return data, list(zip(circuit_names(data), shots, strict=True))
 
 
 def ema_past(x: np.ndarray, alpha: float, start: float) -> np.ndarray:
@@ -74,7 +75,7 @@ def lines(x: np.ndarray, n_train: int) -> list[tuple[float, float]]:
         return []
     spec = np.abs(np.fft.rfft(y - p)[1:]) ** 2 / (n_train * p * (1 - p))
     thresh = math.log(spec.size / LINE_P)
-    lo = max(1, spec.size // 512)  # leave the lowest bins to the drift part
+    lo = max(1, math.ceil(TONE_MIN * n_train) - 1)  # leave the slow lines to the drift part
     order = np.argsort(spec[lo:])[::-1][:MAX_TONES] + lo
     return [((k + 1) / n_train, float(spec[k])) for k in order if spec[k] > thresh]
 
@@ -86,7 +87,9 @@ def lockin_past(y: np.ndarray, f: float, window: int = LOCKIN) -> np.ndarray:
     cs = np.concatenate(([0], np.cumsum(y * rot)))
     lo = np.maximum(0, t - window)
     c = (cs[t] - cs[lo]) / np.maximum(1, t - lo)
-    return 2 * np.real(c / rot)
+    out = 2 * np.real(c / rot)
+    out[: window // 16] = 0.0  # too few past shots for a phase yet
+    return out
 
 
 def fit_logistic(X: np.ndarray, y: np.ndarray, ridge: float = 1e-4, iters: int = 30) -> np.ndarray:
@@ -96,8 +99,9 @@ def fit_logistic(X: np.ndarray, y: np.ndarray, ridge: float = 1e-4, iters: int =
     for _ in range(iters):
         z = X @ w
         p = 1 / (1 + np.exp(-z))
-        g = X.T @ (p - y) + ridge * np.r_[0.0, w[1:]]
-        h = (X * (p * (1 - p))[:, None]).T @ X + ridge * np.eye(X.shape[1])
+        reg = np.r_[0.0, np.ones(X.shape[1] - 1)] * ridge
+        g = X.T @ (p - y) + reg * w
+        h = (X * (p * (1 - p))[:, None]).T @ X + np.diag(reg + 1e-12)
         step = np.linalg.solve(h, g)
         w -= step
         if np.max(np.abs(step)) < 1e-8:
@@ -150,10 +154,17 @@ def decompile(S: np.ndarray) -> dict | None:
             w = fit_logistic(X[:n_train], y[:n_train])
             scores[name] = logloss_bits(X[n_train:], y[n_train:], w)
         test = y[n_train:]
-        prev = y[n_train - 1:-1]
-        mem = (test[prev > 0.5].mean() - test[prev < 0.5].mean()) if 0 < prev.mean() < 1 else math.nan
-        agree = {i: float((S[n_train:, i] == S[n_train:, j]).mean()) for i in targets if i < j}
-        out["bits"][j] = {"scores": scores, "p": float(test.mean()), "mem": float(mem), "agree": agree}
+        resid = (y - ema_past(y, DRIFT_ALPHA, y[:n_train].mean()))[n_train:]
+        mem = float(np.corrcoef(resid[1:], resid[:-1])[0, 1]) if resid.std() > 0 else math.nan
+        link = {}
+        for i in targets:
+            if i < j:
+                a = S[n_train:, i]
+                if 0 < a.mean() < 1:
+                    phi = float(np.corrcoef(a.astype(float), test)[0, 1])
+                    link[i] = (phi, float(test[a].mean() - test[~a].mean()))
+        out["bits"][j] = {"scores": scores, "p": float(test.mean()), "p_train": float(y[:n_train].mean()), "n_train": n_train,
+                          "mem": mem, "link": link}
     return out
 
 
@@ -172,11 +183,14 @@ def compress_check(keep) -> tuple[float, float]:
 
 
 def report(path: str, data: dict, keep) -> dict:
-    n, nb = keep[0][1].shape
-    print(f"\n== {path.split('/')[-1]} ({data.get('experiment')}, {len(keep)} circuits x {n} shots x {nb} bits)")
+    shapes = Counter(s.shape for _, s in keep)
+    shots = sum(s.shape[0] for _, s in keep)
+    print(f"\n== {path.split('/')[-1]} ({data.get('experiment')}, {len(keep)} circuits, {shots} shots; shapes "
+          + ", ".join(f"{c} x {n} shots x {b} bits" for (n, b), c in shapes.most_common()) + ")")
     real, shuf = compress_check(keep)
+    raw = sum(s.size for _, s in keep) / shots
     print(f"  lzma: {real:.4f} bits/shot as recorded, {shuf:.4f} with shots shuffled inside each circuit "
-          f"({nb} bits/shot raw)")
+          f"({raw:.2f} bits/shot raw)")
     tot = Counter()
     rows = []
     for name, S in keep:
@@ -204,19 +218,20 @@ def report(path: str, data: dict, keep) -> dict:
         sc = b["scores"]
         for p in PARTS:
             gain = sc[f"-{p}"] - sc["full"]
-            if gain > 5:  # at least 5 bits saved on the held-out half
+            if gain >= RULE_BITS:
                 ranked.append((gain, p, name, j, b, tones, n_test))
     ranked.sort(key=lambda r: -r[0])
-    for gain, p, name, j, b, tones, n_test in ranked[:12]:
+    for gain, p, name, j, b, tones, n_test in ranked[:16]:
         if p == "chain":
-            i, a = max(b["agree"].items(), key=lambda kv: abs(kv[1] - 0.5))
-            what = f"bit {j} equals bit {i} in {100 * a:.1f}% of shots"
+            i, (phi, diff) = max(b["link"].items(), key=lambda kv: abs(kv[1][0]))
+            what = f"bit {j} follows bit {i}: phi {phi:+.3f}, P(1) when bit {i} is 1 minus when 0 {100 * diff:+.1f} points"
         elif p == "memory":
-            what = f"after a 1, bit {j} is 1 more often by {100 * b['mem']:+.2f} points"
+            what = (f"bit {j} remembers the previous shots: lag-1 correlation beyond the running mean "
+                    f"{b['mem']:+.3f} (lags 1-3 cannot tell memory from fast wandering)")
         elif p == "drift":
             what = f"bit {j} wanders slowly (running mean over ~{int(1 / DRIFT_ALPHA)} shots predicts it)"
         else:
-            what = "; ".join(f"tone {fr:.5f} cycles/shot, amplitude {100 * tone_amplitude(pw, b['p'], n_test):.1f}%"
+            what = "; ".join(f"tone {fr:.5f} cycles/shot, amplitude about {100 * tone_amplitude(pw, b['p_train'], b['n_train']):.1f}%"
                              for fr, pw in tones) + f" on bit {j}"
         print(f"    {name}: {what} — saves {gain:.0f} bits of {n_test} ({p})")
     return {"coin": tot["coin"], "bias": tot["bias"], "full": tot["full"], **{p: tot[p] for p in PARTS}}
