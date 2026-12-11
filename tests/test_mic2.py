@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -203,21 +204,21 @@ def test_from_run_refuses_a_run_recorded_with_other_rules(tmp_path, capsys):
 
 def test_record_2_on_tuna9_gives_the_doc_numbers():
     """The committed runs of record 2 (docs/noise/microphone-2.md, «Результат»): a code change must not move these."""
-    from pathlib import Path
-
     runs = Path(__file__).resolve().parents[1] / "runs"
     rng = json.loads((runs / "20261211-141955-listen-rng-qi_Tuna-9.json").read_text())
     _, m = M.analyze_rng([F.unpack(s) for s in rng["shots"]])
-    h, w = m["rng-h"], m["rng-wait"]
+    h, wt = m["rng-h"], m["rng-wait"]
     assert sum(p < 0.5 and abs(z) >= M.BIAS_Z for p, z in zip(h["share"], h["z"], strict=True)) == 7
+    assert [sum(abs(z) >= M.BIAS_Z for z in g["z"]) for g in (h, wt)] == [9, 8]
+    assert round(h["share"][4], 4) == 0.4877
     assert {k: v["verdict"] for k, v in h["parts"].items()} == {"q3 tones": "FOUND", "q8 tones": "FOUND",
                                                                 "q1 tones": "SOMETIMES"}
-    assert not h["raw_key"] and not w["raw_key"]
-    for g in (h, w):
+    assert not h["raw_key"] and not wt["raw_key"]
+    for g in (h, wt):
         assert g["vn"]["verdict"].startswith("STRUCTURE LEFT") and g["vn"]["worst_pair"][:2] == [2, 4]
         assert not g["vn"]["parts"]
     assert m["compare"]["verdict"] == "MORE" and (m["compare"]["rng-wait"], m["compare"]["rng-h"]) == (18, 3)
-    assert all(w["parts"][f"q{j} memory"]["verdict"] == "FOUND" for j in (2, 4, 5, 8))
+    assert all(wt["parts"][f"q{j} memory"]["verdict"] == "FOUND" for j in (2, 4, 5, 8))
     rep = json.loads((runs / "20261211-143529-listen-repeat-qi_Tuna-9.json").read_text())
     _, m = M.analyze_repeat([F.unpack(s) for s in rep["shots"]])
     assert {r["verdict"] for r in m["repeats"].values()} == {"CONFIRMED"}
