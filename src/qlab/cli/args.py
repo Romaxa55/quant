@@ -50,6 +50,12 @@ def parser() -> argparse.ArgumentParser:
     la.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
                     help="physical qubits for " + ",".join(P.ROLES) + " (default: the phone's, Tuna-9 around q4)")
     la.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
+    ck = sub.add_parser("clock", parents=[common],
+                        help="E's clock: E gets its H n cycles before step 3e's GHZ part; does the delay switch the "
+                             "coherence on and off at E's own idle rate? (docs/everett-clock.md)")
+    ck.add_argument("--layout", default=",".join(map(str, P.DEFAULT_LAYOUT)),
+                    help="physical qubits for " + ",".join(P.ROLES) + " (default: the phone's, Tuna-9 around q4)")
+    ck.add_argument("--from-run", help="re-analyse a saved runs/*.json instead of running anything")
     li = sub.add_parser("listen", parents=[common],
                         help="quantum microphone: Tuna-9's per-shot noise (record 1: --replay; record 2: --rng, --repeat)")
     li.add_argument("--replay", action="store_true",

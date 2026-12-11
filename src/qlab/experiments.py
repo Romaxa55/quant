@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from qiskit import QuantumCircuit
 
 from qlab import circuits as C
+from qlab import clock as CL
 from qlab import fdnc as F
 from qlab import ladder as LD
 from qlab import listen as L
@@ -276,6 +277,32 @@ def ladder(layout: tuple[int, ...] = P.DEFAULT_LAYOUT, j: int = P.PHASES) -> Exp
         meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "phases": j, "circuits": [qc.name for qc in circuits],
               "rules": LD.rules(),
               "counts_format": "classical bit i = Q,R,F,A,M,P,E for i = 0..6 (E read in Z at the end)"},
+    )
+
+
+def clock(layout: tuple[int, ...] = P.DEFAULT_LAYOUT) -> Experiment:
+    """E's clock: does the time E waits in |+> before CX(Q,E) switch the GHZ coherence on and off?
+    (docs/everett-clock.md)"""
+    P.check_layout(layout, None)
+    circuits = CL.plan(layout)
+    names = [qc.name for qc in circuits]
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = CL.analyze_counts(names, [r.counts for r in ex.results])
+        if ex.is_hardware and len(ex.job_ids) != CL.BATCHES:
+            lines.append(f"warning: {len(ex.job_ids)} batches instead of {CL.BATCHES}: a delay group may be split in "
+                         "time (a resumed run); the rules do not check this")
+            metrics["batch_warning"] = len(ex.job_ids)
+        return Report("E's clock: does the time E waits before CX(Q,E) switch the GHZ coherence on and off?",
+                      lines, metrics)
+
+    return Experiment(
+        "clock", circuits, analyze, shots=CL.SHOTS, memory=True, save_shots=True,
+        tags=["layout=" + ",".join(map(str, layout))],
+        transpile={"optimization_level": 1, "initial_layout": list(range(max(layout) + 1)), "routing_method": "none"},
+        meta={"layout": dict(zip(P.ROLES, layout, strict=True)), "circuits": names, "rules": CL.rules(),
+              "counts_format": "classical bit i = Q,R,F,A,M,P,E for i = 0..6"},
+        max_batch=CL.BATCH,
     )
 
 

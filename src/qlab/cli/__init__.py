@@ -21,6 +21,7 @@ from qlab.cli.build import (
     _window,
 )
 from qlab.cli.offline import (
+    _clock_from_run,
     _fdnc_from_run,
     _fdnc_stim,
     _ladder_from_run,
