@@ -66,9 +66,10 @@ def _build(args) -> X.Experiment:
                                  f"{args.shots}")
             return X.listen_replay()
         case "whisper":
-            if sum(map(bool, (args.message, args.controls, args.beacon, args.pair, args.pause, args.pause_k))) > 1:
-                raise ValueError("--message, --controls, --pair, --pause, --pause-k and --beacon are runs of their own: "
-                                 "give one of them")
+            runs = (args.message, args.controls, args.beacon, args.pair, args.pause, args.pause_k, args.idle)
+            if sum(map(bool, runs)) > 1:
+                raise ValueError("--message, --controls, --pair, --pause, --pause-k, --idle and --beacon are runs of "
+                                 "their own: give one of them")
             if args.decoder and not (args.message or args.beacon):
                 raise ValueError("--decoder goes with --message or --beacon; without them whisper runs the calibration")
             if bool(args.at) != bool(args.beacon):
@@ -78,6 +79,10 @@ def _build(args) -> X.Experiment:
                 return X.whisper_controls()
             if args.pair:
                 return X.whisper_pair()
+            if args.idle:
+                if args.shots and args.shots != W.IDLE_SHOTS:
+                    raise ValueError(f"step 6's plan fixes {W.IDLE_SHOTS} shots per circuit, not {args.shots}")
+                return X.whisper_idle()
             if args.pause or args.pause_k:
                 if args.shots and args.shots != W.PAUSE_SHOTS:
                     raise ValueError(f"step 5's plan fixes {W.PAUSE_SHOTS} shots per circuit, not {args.shots}")
@@ -390,7 +395,8 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
         data = json.loads(path.read_text())
         meta = data.get("meta", {})
         if (data.get("experiment") not in ("whisper", "whisper-cal", "whisper-controls", "whisper-pair", "whisper-pause",
-                                           "whisper-pause-k", *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS))
+                                           "whisper-pause-k", "whisper-idle",
+                                           *(f"whisper-beacon-{k}" for k in W.BEACON_KINDS))
                 or "whisper" not in meta):
             raise ValueError(f"{path.name} is not a whisper run")
         if len(data["counts"]) != len(meta.get("circuits", [])):
@@ -417,6 +423,16 @@ def _whisper_from_run(args, exp: X.Experiment) -> int:
         if data.get("is_hardware") and len(data.get("job_ids", [])) != W.PAIR_BATCHES:
             lines.append(f"warning: {len(data.get('job_ids', []))} batches instead of {W.PAIR_BATCHES}: the ABBA groups "
                          "may be split between batches; the verdicts are unclear until the grouping is checked")
+    elif data["experiment"] == "whisper-idle":
+        if (meta.get("circuits") != [qc.name for qc in W.idle_plan()] or meta.get("idle") != W.idle_meta()
+                or any(sum(c.values()) != W.IDLE_SHOTS for c in data["counts"])):
+            print(f"error: {path.name} was built with other circuits, order, waits, rules or shots than this code",
+                  file=sys.stderr)
+            return 2
+        lines, _ = W.analyze_idle(data["counts"])
+        warning = W.idle_batch_warning(len(data.get("job_ids", []))) if data.get("is_hardware") else None
+        if warning:
+            lines.append(warning)
     elif data["experiment"] in ("whisper-pause", "whisper-pause-k"):
         k = data["experiment"] == "whisper-pause-k"
         if (meta.get("circuits") != [qc.name for qc in W.pause_plan(k)] or meta.get("pause") != W.pause_meta(k)
@@ -611,6 +627,9 @@ def parser() -> argparse.ArgumentParser:
     wh.add_argument("--pause", action="store_true",
                     help="step 5: does a measurement of q3 turn the receivers, or only the 800 ns it takes (wait on every "
                          "qubit instead; 128 circuits, batches of 4)")
+    wh.add_argument("--idle", action="store_true",
+                    help="step 6: the receivers' idle frequency from pauses of 100 ... 800 ns (step 5's pauses leave it "
+                         "known only up to multiples of 1.25 MHz; 128 circuits, batches of 4)")
     wh.add_argument("--pause-k", action="store_true",
                     help="step 5, second run (descriptive): do the turns of two and three measurements of q3 in a row "
                          "add up (64 circuits, batches of 4)")

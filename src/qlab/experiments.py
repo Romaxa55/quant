@@ -361,6 +361,28 @@ def whisper_pause(k: bool = False) -> Experiment:
                                              "bits 3, 4 = receivers q1, q6"})
 
 
+def whisper_idle() -> Experiment:
+    """Step 6 of whisper: the receivers' idle frequency, from pauses of 100 ... 800 ns (step 5's were multiples of
+    800 ns and leave it known only up to multiples of 1.25 MHz)."""
+    circuits = W.idle_plan()
+
+    def analyze(ex: Execution) -> Report:
+        lines, metrics = W.analyze_idle([r.counts for r in ex.results])
+        warning = W.idle_batch_warning(len(ex.job_ids)) if ex.is_hardware else None
+        if warning:
+            lines.append(warning)
+            metrics["batch_warning"] = len(ex.job_ids)
+        return Report("Whisper, step 6: idle frequency", lines, metrics)
+
+    return Experiment("whisper-idle", circuits, analyze, shots=W.IDLE_SHOTS, memory=True, save_shots=True, max_batch=4,
+                      transpile={"optimization_level": 1, "initial_layout": list(range(W.WIDTH)),
+                                 "routing_method": "none"},
+                      meta={"whisper": {"receivers": list(W.RECEIVERS)},
+                            "circuits": [qc.name for qc in circuits],
+                            "idle": W.idle_meta(),
+                            "counts_format": "classical bits 0, 1 = receivers q1, q6"})
+
+
 def whisper_beacon(kind: str, at: int, decoder: dict[int, float], now: float | None = None) -> Experiment:
     """Step 4 of whisper: listen before the time `at`, send `at` itself at that time, listen after."""
     import time as _time
