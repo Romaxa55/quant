@@ -997,15 +997,17 @@ def idle_verdict(steps: Sequence[float], resid: float, f: float, f_se: float, tu
     """steps: turns between neighbouring pauses (deg); f, f_se: fitted frequency (kHz); turn800: this run's 800 ns
     turn (deg, in -180..180); step5: step 5's 800 ns turn of the same receiver (deg)."""
     R = IDLE_RULES
-    f800 = turn800 / 360 / (IDLE_LONGEST * 20e-3) * 1e3  # kHz, the smallest of the 800 ns turn's aliases
-    k = round((f - f800) / IDLE_ALIAS_KHZ)
-    fk = f800 + k * IDLE_ALIAS_KHZ
-    if not math.isfinite(f_se) or max(abs(s) for s in steps) > R["step_max_deg"]:
+    if not all(math.isfinite(x) for x in (*steps, resid, f, f_se, turn800)):
+        return "UNCLEAR: the fit is not finite", None
+    if max(abs(s) for s in steps) > R["step_max_deg"]:
         return f"UNCLEAR: a step of 100 ns turns it by more than {R['step_max_deg']:g} deg, the unwrap is unsafe", None
     if resid > R["resid_max_deg"]:
         return f"UNCLEAR: the turns do not grow linearly with the pause (RMS {resid:.1f} deg)", None
     if f_se > R["se_max_khz"]:
         return f"UNCLEAR: the frequency's error {f_se:.0f} kHz is above {R['se_max_khz']:g}", None
+    f800 = turn800 / 360 / (IDLE_LONGEST * 20e-3) * 1e3  # kHz, the smallest of the 800 ns turn's aliases
+    k = round((f - f800) / IDLE_ALIAS_KHZ)
+    fk = f800 + k * IDLE_ALIAS_KHZ
     moved = _wrap(turn800 - step5)
     if abs(moved) > R["step5_max_deg"]:
         return (f"UNCLEAR: the 800 ns turn moved by {moved:+.0f} deg since step 5 (pauses dropped or the frequency "

@@ -767,9 +767,11 @@ def test_idle_server_that_ignores_fine_waits_is_unclear():
 
 
 def test_idle_too_fast_to_unwrap_is_unclear():
-    _, m = W.analyze_idle(_idle_counts({1: 4000.0, 6: -152.0}))  # 144 deg per 100 ns
+    # 153 deg per 100 ns, yet the 800 ns turn is step 5's +136.7: only rule 1 stops a false ALIAS +3
+    lines, m = W.analyze_idle(_idle_counts({1: 4247.6, 6: -152.0}, {1: -6.6}))
     assert m["receivers"]["q1"]["verdict"] == "UNCLEAR"
     assert m["receivers"]["q6"]["verdict"] == "ALIAS"
+    assert any(line.startswith("  q1:") and "unwrap is unsafe" in line for line in lines)
 
 
 def test_idle_scattered_repeats_are_unclear():
@@ -782,8 +784,11 @@ def test_idle_verdict_needs_the_fit_near_an_alias():
     assert W.idle_verdict([10.0] * 8, 1.0, -775.0, 5.0, 136.8, 136.7)[1] == -1
     verdict, k = W.idle_verdict([10.0] * 8, 1.0, -150.0, 5.0, 136.8, 136.7)  # half way between +475 and -775
     assert k is None and verdict.startswith("UNCLEAR") and "nearest alias" in verdict
-    verdict, k = W.idle_verdict([10.0] * 8, 1.0, -775.0, math.nan, 136.8, 136.7)
-    assert k is None and verdict.startswith("UNCLEAR")
+    for bad in ({"f_se": math.nan}, {"f": math.nan}, {"turn800": math.nan}, {"resid": math.nan},
+                {"steps": [math.nan] + [10.0] * 7}):
+        args = {"steps": [10.0] * 8, "resid": 1.0, "f": -775.0, "f_se": 5.0, "turn800": 136.8, "step5": 136.7} | bad
+        verdict, k = W.idle_verdict(**args)
+        assert k is None and verdict == "UNCLEAR: the fit is not finite"
 
 
 def test_idle_refuses_a_wrong_number_of_circuits():
