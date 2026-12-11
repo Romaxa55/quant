@@ -191,6 +191,17 @@ def test_a_half_with_no_shots_and_the_partly_reading():
     assert LD.reading(res | {"2": R(False)}, {"phone": "PARTLY"}).startswith("Reading: none")
 
 
+def test_mechanism_names_one_cause_only_when_phone_l_is_clear():
+    def m(phone, late):
+        return LD.mechanism({"phone": phone, "phone-l": late})
+
+    assert m("E HIDES THE COHERENCE: ...", "E DOES NOT HIDE IT: ...").startswith("Mechanism: E'S OWN PHASE")
+    assert m("E HIDES THE COHERENCE: ...", "E HIDES THE COHERENCE: ...").startswith("Mechanism: A COUPLING")
+    assert m("PARTLY: ...", "PARTLY: ...").startswith("Mechanism: MIXED OR UNDECIDED")
+    assert m("E HIDES THE COHERENCE: ...", "NO COHERENCE GIVEN E: ...").startswith("Mechanism: UNRESOLVED")
+    assert m("E DOES NOT HIDE IT: ...", "E HIDES THE COHERENCE: ...").startswith("Mechanism: CANNOT")
+
+
 def test_parity_autocorrelation_sees_a_wandering_phase_only():
     rng = np.random.default_rng(3)
     n = 20_000

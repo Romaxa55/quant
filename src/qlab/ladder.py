@@ -70,11 +70,12 @@ E_PAIRS = (("3", "3e"), ("6", "6e"), ("phone-n", "phone"), ("phone-n", "phone-l"
 TIME_PAIRS = (("3", "3w"), ("3e", "3ew"))
 HIDE = 0.5  # E hides the coherence if all shots keep less than this share of what each E half keeps (95% both ways)
 KEEP = 0.8  # E does not hide it if all shots keep at least this share (95% lower bound)
+TIME_KILL = 0.5  # the idle kills the coherence if after it |c| stays below this share of before (95% both ways)
 Z_TWO = 1.96  # two-sided 95%: the idle's ratio interval
 
 
 def rules() -> dict:
-    return {"shown_errors": P.RAYLEIGH_5SIGMA, "hide": HIDE, "keep": KEEP, "z95": P.Z95, "z_two": Z_TWO, "wait_cycles": WAIT,
+    return {"shown_errors": P.RAYLEIGH_5SIGMA, "hide": HIDE, "keep": KEEP, "time_kill": TIME_KILL, "z95": P.Z95, "z_two": Z_TWO, "wait_cycles": WAIT,
             "phases": P.PHASES, "steps": list(STEPS), "chain": list(CHAIN), "e_pairs": [list(p) for p in E_PAIRS],
             "time_pairs": [list(p) for p in TIME_PAIRS]}
 
@@ -298,7 +299,7 @@ def time_verdict(base: Result, idle: Result) -> str:
     if not base.all.shown:
         return "CANNOT: no coherence shown before the idle"
     if not idle.all.shown:
-        if b + P.Z95 * idle.all.se < HIDE * (a - P.Z95 * base.all.se):
+        if b + P.Z95 * idle.all.se < TIME_KILL * (a - P.Z95 * base.all.se):
             return "TIME KILLS: 1.6 us of idle removes the coherence"
         return "CANNOT: not shown after the idle, but too weak before it to tell a loss from noise"
     r = b / a
@@ -354,9 +355,12 @@ def mechanism(e: dict[str, str]) -> str:
     if late.startswith("E DOES NOT HIDE IT"):
         return ("Mechanism: E'S OWN PHASE BEFORE CX(Q,E): put in |+> just before CX(Q,E) (phone-l), E no longer hides "
                 "the coherence")
-    if late.startswith(("E HIDES", "PARTLY")):
+    if late.startswith("E HIDES"):
         return ("Mechanism: A COUPLING OF E AFTER CX(Q,E): E hides the coherence even when put in |+> just before "
                 "CX(Q,E) (phone-l)")
+    if late.startswith("PARTLY"):
+        return ("Mechanism: MIXED OR UNDECIDED: phone-l is PARTLY: a coupling of E after CX(Q,E) takes part, E's own "
+                "phase may add to it, or phone-l is too weak to tell")
     return "Mechanism: UNRESOLVED: phone-l " + late.split(":")[0]
 
 
