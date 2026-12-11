@@ -165,6 +165,9 @@ def _transient(exc: BaseException) -> bool:
     status = getattr(exc, "status", None)
     if isinstance(status, int):
         return status >= 500 or status == 429
+    code = getattr(exc, "status_code", None)  # qiskit-ibm-runtime RequestsApiError: -1 when no response came back
+    if isinstance(code, int):
+        return code == -1 or code >= 500 or code == 429
     return isinstance(exc, (OSError, TimeoutError)) or type(exc).__module__.startswith("aiohttp")
 
 
@@ -280,12 +283,33 @@ def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit
     return match_qi_jobs(records, circuits, expected)
 
 
-def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool) -> list[RunResult]:
+IBM_TERMINAL = ("RuntimeJobFailureError", "RuntimeInvalidStateError", "RuntimeJobMaxTimeoutError")
+
+
+def _ibm_kept(job_id: str) -> str:
+    return f"; the job is done and its results stay on IBM: after a fix, --job-id {job_id} reads them without a new run"
+
+
+def _ibm_maybe_created(exc: BaseException) -> bool:
+    """No answer came back, so IBM may have accepted the job. A 503 (maintenance) is an answer, but the
+    library raises it with status_code -1 too; its message names the maintenance mode."""
+    return _transient(exc) and "maintenance mode" not in str(exc)
+
+
+def _bitarray_results(pub_results, circuits: Sequence[QuantumCircuit], memory: bool, job_id: str) -> list[RunResult]:
+    if len(pub_results) != len(circuits):
+        raise TargetError(f"IBM job {job_id} has {len(pub_results)} results, experiment expects {len(circuits)}")
     out = []
     for pub, circ in zip(pub_results, circuits, strict=True):
-        bits = getattr(pub.data, circ.cregs[0].name)
-        rr = RunResult(counts=bits.get_counts(), bitstrings=bits.get_bitstrings() if memory else None)
-        out.append(_check_counts(rr, circ))
+        try:
+            bits = getattr(pub.data, circ.cregs[0].name)
+            rr = RunResult(counts=bits.get_counts(), bitstrings=bits.get_bitstrings() if memory else None)
+        except Exception as exc:
+            raise TargetError(f"circuit {circ.name!r} in IBM job {job_id}: {type(exc).__name__}: {exc}"
+                              f"{_ibm_kept(job_id)}") from exc
+        if not rr.counts:
+            raise TargetError(f"IBM job {job_id} returned no counts for circuit {circ.name!r}{_ibm_kept(job_id)}")
+        out.append(rr)
     return out
 
 
@@ -322,18 +346,23 @@ class IBMTarget:
         try:
             job = sampler.run(isa, shots=shots)
         except Exception as exc:
-            raise TargetError(f"IBM submission to {self.backend.name}: {type(exc).__name__}: {exc}") from exc
+            lost = ("; the job may have been created on IBM anyway: before running again, look for a new job "
+                    "tagged 'qlab' (IBM Quantum dashboard, or QiskitRuntimeService().jobs(job_tags=['qlab'], limit=5)) "
+                    "and read it with --job-id <id>; a plain re-run spends plan minutes on a duplicate"
+                    if _ibm_maybe_created(exc) else "")
+            raise TargetError(f"IBM submission to {self.backend.name}: {type(exc).__name__}: {exc}{lost}") from exc
         job_id = job.job_id()
         if on_submit:
             on_submit(job_id)
         try:
             pub_results = job.result()
         except Exception as exc:
-            raise TargetError(f"IBM job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}"
-                              f"; fetch later with --job-id {job_id}") from exc
+            hint = ("; the job ended on IBM without results: run again" if type(exc).__name__ in IBM_TERMINAL
+                    else f"; fetch later with --job-id {job_id}")
+            raise TargetError(f"IBM job {job_id} on {self.backend.name}: {type(exc).__name__}: {exc}{hint}") from exc
         return Execution(
             self.spec, self.backend.name, True,
-            _bitarray_results(pub_results, circuits, memory), [job_id],
+            _bitarray_results(pub_results, circuits, memory, job_id), [job_id],
             quantum_seconds=_job_usage(job),
         )
 
@@ -357,11 +386,9 @@ def fetch_ibm_job(job_id: str, circuits: Sequence[QuantumCircuit], *, memory: bo
         raise
     except Exception as exc:
         raise TargetError(f"IBM job {job_id}: {type(exc).__name__}: {exc}") from exc
-    if len(pub_results) != len(circuits):
-        raise TargetError(f"job {job_id} has {len(pub_results)} results, experiment expects {len(circuits)}")
     return Execution(
         f"ibm:{job.backend().name}", job.backend().name, True,
-        _bitarray_results(pub_results, circuits, memory), [job_id],
+        _bitarray_results(pub_results, circuits, memory, job_id), [job_id],
         quantum_seconds=_job_usage(job),
     )
 

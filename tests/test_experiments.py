@@ -102,7 +102,7 @@ def test_bitarray_results_match_sampler_v2_layout():
 
     circuits = [C.bell(), C.qrng(3)]
     pubs = SamplerV2(seed=SEED).run(circuits, shots=200).result()
-    rr = _bitarray_results(pubs, circuits, memory=True)
+    rr = _bitarray_results(pubs, circuits, memory=True, job_id="aer")
     assert set(rr[0].counts) <= {"00", "11"}
     assert len(rr[1].bitstrings) == 200 and all(len(s) == 3 for s in rr[1].bitstrings)
 
@@ -155,8 +155,8 @@ def test_chsh_game_win_rate_counts_rounds_directly():
 
 
 class _IBMJob:
-    def __init__(self, fail):
-        self.fail = fail
+    def __init__(self, fail, pubs=None):
+        self.fail, self.pubs = fail, pubs
 
     def job_id(self):
         return "d1ibmjob"
@@ -164,14 +164,19 @@ class _IBMJob:
     def result(self):
         if self.fail == "interrupt":
             raise KeyboardInterrupt
+        if isinstance(self.fail, Exception):
+            raise self.fail
+        if self.fail is None:
+            return self.pubs
         raise RuntimeError(self.fail)
 
 
 class _IBMSampler:
     """SamplerV2 stand-in: options as attributes, run() fails or returns a job whose result() fails."""
 
-    submit_error: str | None = None
-    result_error = "Job failed: calibration in progress"
+    submit_error: str | Exception | None = None
+    result_error: str | Exception | None = "Job failed: calibration in progress"
+    pubs: list | None = None
 
     def __init__(self, mode):
         from qiskit_ibm_runtime import SamplerOptions
@@ -179,9 +184,11 @@ class _IBMSampler:
         self.options = SamplerOptions()  # the real pydantic model: a misspelt option name fails here
 
     def run(self, pubs, *, shots):
+        if isinstance(self.submit_error, Exception):
+            raise self.submit_error
         if self.submit_error:
             raise ConnectionError(self.submit_error)
-        return _IBMJob(self.result_error)
+        return _IBMJob(self.result_error, self.pubs)
 
 
 def _fake_ibm(monkeypatch):
@@ -215,6 +222,104 @@ def test_ibm_failures_end_in_error_and_exit_2(stage, monkeypatch, capsys):
         assert captured.err.strip().endswith(
             "error: IBM job d1ibmjob on ibm_fake: RuntimeError: Job failed: calibration in progress; "
             "fetch later with --job-id d1ibmjob")
+
+
+def _requests_api_error(message, *code):
+    from qiskit_ibm_runtime.api.exceptions import RequestsApiError
+
+    return RequestsApiError(message, *code)
+
+
+@pytest.mark.parametrize(("error", "maybe_created"), [
+    (lambda: _requests_api_error("HTTPSConnectionPool: Max retries exceeded", -1), True),
+    (lambda: ConnectionError("connection reset by peer"), True),
+    (lambda: _requests_api_error("400 Client Error: Bad Request", 400), False),
+    # the library raises a 503 without a status code: the server answered, nothing was created
+    (lambda: _requests_api_error("Unexpected response received from server. Please check if the service is in "
+                                 "maintenance mode https://docs.quantum.ibm.com/announcements/service-alerts"), False),
+])
+def test_ibm_lost_submission_says_to_look_for_the_job_first(error, maybe_created, monkeypatch, capsys):
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "submit_error", error())
+
+    assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
+    err = capsys.readouterr().err
+    assert "error: IBM submission to ibm_fake:" in err
+    assert ("the job may have been created on IBM anyway" in err) is maybe_created
+    if maybe_created:
+        assert "jobs(job_tags=['qlab'], limit=5)" in err and "--job-id <id>" in err
+
+
+def _pub(**registers):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(data=SimpleNamespace(**registers))
+
+
+def _bits(counts):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(get_counts=lambda: dict(counts), get_bitstrings=lambda: [])
+
+
+@pytest.mark.parametrize(("pubs", "message"), [
+    ([_pub()], "circuit 'bell' in IBM job d1ibmjob: AttributeError:"),
+    ([_pub(meas=_bits({}))], "IBM job d1ibmjob returned no counts for circuit 'bell'"),
+    ([], "IBM job d1ibmjob has 0 results, experiment expects 1"),
+])
+def test_ibm_unreadable_results_name_the_job(pubs, message, monkeypatch, capsys):
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "result_error", None)
+    monkeypatch.setattr(_IBMSampler, "pubs", pubs)
+
+    assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
+    captured = capsys.readouterr()
+    assert "submitted job d1ibmjob" in captured.out
+    assert message in captured.err
+    if pubs:
+        assert captured.err.strip().endswith("after a fix, --job-id d1ibmjob reads them without a new run")
+
+
+def test_ibm_readable_results_still_work(monkeypatch, capsys):
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "result_error", None)
+    monkeypatch.setattr(_IBMSampler, "pubs", [_pub(meas=_bits({"00": 48, "11": 50, "01": 2}))])
+
+    assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 0
+    assert "P(00) + P(11) = 0.980" in capsys.readouterr().out
+
+
+def test_ibm_job_that_failed_on_ibm_says_run_again(monkeypatch, capsys):
+    from qiskit_ibm_runtime.exceptions import RuntimeJobFailureError
+
+    cli = _fake_ibm(monkeypatch)
+    monkeypatch.setattr(_IBMSampler, "result_error", RuntimeJobFailureError("Unable to retrieve job result. Error"))
+
+    assert cli.main(["bell", "-t", "ibm", "-s", "100"]) == 2
+    err = capsys.readouterr().err
+    assert err.strip().endswith("RuntimeJobFailureError: 'Unable to retrieve job result. Error'; "
+                                "the job ended on IBM without results: run again")
+    assert "--job-id" not in err
+
+
+def test_fetching_an_ibm_job_keeps_its_id_in_errors(monkeypatch):
+    from types import SimpleNamespace
+
+    from qlab import backends as B
+
+    job = SimpleNamespace(result=lambda: [_pub()], backend=lambda: SimpleNamespace(name="ibm_fake"))
+    monkeypatch.setattr(B, "ibm_service", lambda: SimpleNamespace(job=lambda job_id: job))
+    with pytest.raises(B.TargetError, match=r"circuit 'bell' in IBM job d2old: AttributeError"):
+        B.fetch_ibm_job("d2old", [C.bell()])
+
+
+def test_transient_reads_the_ibm_status_code():
+    from qlab.backends import _transient
+
+    assert _transient(_requests_api_error("Max retries exceeded", -1))
+    assert _transient(_requests_api_error("502 Bad Gateway", 502))
+    assert _transient(_requests_api_error("429 Too Many Requests", 429))
+    assert not _transient(_requests_api_error("400 Bad Request", 400))
 
 
 def test_ibm_ctrl_c_while_waiting_names_the_job(monkeypatch, capsys):
