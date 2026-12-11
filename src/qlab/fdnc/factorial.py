@@ -48,6 +48,7 @@ CARRIED_SHARE = 0.5  # M's record "carries" lam if removing what it predicts tak
 IDENTICAL = "fx-gate-mid"  # identical copies, the full round: drift between circuits is checked on it
 SAME_CIRCUIT = (IDENTICAL, "fx-mid")  # copies with no pattern of M's state: their spread is drift (printed)
 LAG_SIGMA = 3.0  # outcomes correlated across consecutive shots beyond this: bursts or fast drift, the family blocked
+TURN_STEP = 0.05  # degrees: B's turn per round is fitted on a grid of this step
 
 
 def _bounds(value: float, se: float, dof: float) -> tuple[str, str, str]:
@@ -58,15 +59,111 @@ def _bounds(value: float, se: float, dof: float) -> tuple[str, str, str]:
     return lo, hi, outcome
 
 
-def _echo_count(mm: np.ndarray) -> np.ndarray:
-    """Per shot, B's net count of unrefocused windows in fx-gate-mid: CX(M,B) gives B an X (an echo) in round j when M
-    is in |1>, i.e. when M's outcome in round j - 1 was 1 (never in round 1). The phase B gathers in round i's window
-    turns sign with every echo after it, so a phase per window adds up to (this count) x (that phase)."""
-    k = mm.shape[1]
-    echo = np.zeros_like(mm, dtype=np.int64)
-    echo[:, 1:] = mm[:, :k - 1]
+def _net_windows(echo: np.ndarray) -> np.ndarray:
+    """Per shot, B's net count of unrefocused windows given its echoes (1 = B gets an X in that round). The phase B
+    gathers in round i's window turns sign with every echo after it, so a phase per window adds up to (this count) x
+    (that phase)."""
     after = np.cumsum(echo[:, ::-1], axis=1)[:, ::-1] - echo  # echoes in rounds after i
     return (1 - 2 * (after % 2)).sum(axis=1)
+
+
+def _echo_count(mm: np.ndarray) -> np.ndarray:
+    """_net_windows in fx-gate-mid: CX(M,B) gives B an X (an echo) in round j when M is in |1>, i.e. when M's outcome
+    in round j - 1 was 1 (never in round 1)."""
+    echo = np.zeros_like(mm, dtype=np.int64)
+    echo[:, 1:] = mm[:, :-1]
+    return _net_windows(echo)
+
+
+def _turn_fit(cells: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]]) -> float:
+    """B's turn per round in degrees, from <x_B | n> = a_k cos(n phi) at each k (n: B's net count of unrefocused
+    windows, a_k free): least squares over a grid on [0, 90] degrees. cells: per k, (n values, mean x_B, shots)."""
+    grid = np.radians(np.arange(0.0, 90.0 + TURN_STEP / 2, TURN_STEP))
+    sse = np.zeros_like(grid)
+    for n, mx, w in cells:
+        c = np.cos(np.outer(grid, n))
+        den = (c * c * w).sum(axis=1)
+        a = np.divide((c * mx * w).sum(axis=1), den, out=np.zeros_like(den), where=den > 0)
+        sse += (w * (mx - a[:, None] * c) ** 2).sum(axis=1)
+    return float(np.degrees(grid[np.argmin(sse)]))
+
+
+def _b_turn(settings: Sequence[Setting], bits: Sequence[np.ndarray], variant: str) -> tuple[float, float, int]:
+    """(B's turn per round in degrees, its error, copies) in a family with CX, from x_B against B's net count of
+    unrefocused windows at k >= 2 (at k = 1 every shot has one window): per shot from M's record in fx-gate-mid, per
+    copy from m_pattern in fx-gate (CX(M,B) echoes B in the rounds M is in |1>). Error: jackknife over copy numbers,
+    copy t of every preparation and k left out together."""
+    acc: dict[int, dict[int, dict[int, list[float]]]] = {}  # copy -> k -> n -> [sum of x_B, shots]
+    for s, arr in zip(settings, bits, strict=True):
+        if s.variant != variant or s.rounds < 2:
+            continue
+        _, x = _zx(s, arr, "B")
+        if s.mid_measured:
+            n = _echo_count(arr[:, :s.n_mid].astype(np.int64))
+        else:
+            n = _net_windows(np.tile(np.array(s.m_pattern, dtype=np.int64), (len(arr), 1)))
+        cell = acc.setdefault(s.instance, {}).setdefault(s.rounds, {})
+        for v in np.unique(n):
+            sel = n == v
+            e = cell.setdefault(int(v), [0.0, 0])
+            e[0] += float(x[sel].sum())
+            e[1] += int(sel.sum())
+
+    def cells(drop: int | None) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        tot: dict[int, dict[int, list[float]]] = {}
+        for t, by_k in acc.items():
+            if t == drop:
+                continue
+            for k, by_n in by_k.items():
+                for v, (sx, c) in by_n.items():
+                    e = tot.setdefault(k, {}).setdefault(v, [0.0, 0])
+                    e[0] += sx
+                    e[1] += c
+        out = []
+        for _, by_n in sorted(tot.items()):
+            ns = sorted(by_n)
+            w = np.array([by_n[v][1] for v in ns], dtype=np.float64)
+            out.append((np.array(ns, dtype=np.float64), np.array([by_n[v][0] for v in ns]) / w, w))
+        return out
+
+    ts = sorted(acc)
+    if len(ts) < 2:
+        return math.nan, math.nan, len(ts)
+    jk = np.array([_turn_fit(cells(t)) for t in ts])
+    se = math.sqrt((len(ts) - 1) / len(ts) * float(((jk - jk.mean()) ** 2).sum()))
+    return _turn_fit(cells(None)), se, len(ts)
+
+
+def _turn_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], parts: dict[str, dict], lines: list[str],
+                metrics: dict) -> None:
+    """Secondary (docs/kalai/run-8.md), description: B's turn per round with CX and M measured against CX and M
+    waiting. A common cause through B's echo (which CX(M,B) ties to M's state) grows about as the square of that turn;
+    if the turns differ, it does not cancel in 'together' and leaves about c (1 - r^2) there, r the ratio of the turns
+    (waiting over measured), c that common cause in the full round, estimated as minus what the model of M's record
+    takes away from it (record line above)."""
+    (pm, pm_se, nm), (pw, pw_se, nw) = _b_turn(settings, bits, IDENTICAL), _b_turn(settings, bits, "fx-gate")
+    out: dict = {"measured": pm, "measured_se": pm_se, "waiting": pw, "waiting_se": pw_se}
+    lines.append(f"  B's turn per round: {LABELS[IDENTICAL]} {pm:.2f} +- {pm_se:.2f} deg ({nm} copies), "
+                 f"{LABELS['fx-gate']} {pw:.2f} +- {pw_se:.2f} deg ({nw} copies) (1 sigma)")
+    rec = metrics.get("record", {}).get(IDENTICAL)
+    together = parts.get("together", {})
+    if not (rec and "value" in together and pm > 0 and all(map(math.isfinite, (pm, pm_se, pw, pw_se)))):
+        lines.append("      echo path into 'together': not computed (a turn, the record line or 'together' is missing)")
+        metrics["b_turn"] = out
+        return
+    r2 = (pw / pm) ** 2
+    r2_se = 2 * r2 * math.hypot(pm_se / pm, pw_se / pw) if pw > 0 else 2 * pw_se * pw / pm ** 2
+    c, c_se = -rec["diff"], rec["diff_se"]
+    leak = c * (1 - r2)
+    leak_se = math.hypot((1 - r2) * c_se, c * r2_se)
+    rest, rest_se = together["value"] - leak, math.hypot(together["se"], leak_se)
+    out.update(r2=r2, r2_se=r2_se, c=c, c_se=c_se, leak=leak, leak_se=leak_se, together_less_leak=rest,
+               together_less_leak_se=rest_se, together_less_leak_sigma=rest / rest_se if rest_se > 0 else math.nan)
+    lines.append(f"      (ratio)^2 {r2:.3f} +- {r2_se:.3f}; common cause through M's record in the full round c = "
+                 f"{c:+.5f} +- {c_se:.5f}; echo path into 'together' about c (1 - ratio^2) = {leak:+.5f} +- "
+                 f"{leak_se:.5f}; 'together' less it {rest:+.5f} +- {rest_se:.5f} "
+                 f"({_sigma(out['together_less_leak_sigma'], '+')} sigma) (1 sigma)")
+    metrics["b_turn"] = out
 
 
 def _record_design(mm: np.ndarray, echo: bool = True) -> np.ndarray:
@@ -372,6 +469,10 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
         if Setting(v, 1).mid_measured and v in curves:
             pos = [k for k in ks if k >= 1]
             _record_lines(settings, bits, v, pos, {k: curves[v].shot_se[k] for k in pos}, lines, metrics)
+    if IDENTICAL in curves and "fx-gate" in curves:
+        lines.append("Secondary: B's turn per round from x_B against B's net count of unrefocused windows (k >= 2; "
+                     "description):")
+        _turn_lines(settings, bits, parts, lines, metrics)
     metrics.update(flags=flags)
     return Result(lines, metrics)
 

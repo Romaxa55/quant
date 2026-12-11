@@ -217,20 +217,20 @@ def _net(echo: np.ndarray) -> np.ndarray:
 
 
 def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, psi_deg=0.0, joint=None, drift=0.0, burst=(), pa=0.004,
-               pb=0.01):
+               pb=0.01, phi_wait_deg=None):
     """Outcomes of a run 8 plan drawn from a model, not from stim (stim has no faults that depend on a state):
     - A and B flip apart every round (pa, pb);
     - eps: A flips in every round in which M is in |0>; B's phase turns by phi per window, and by +-psi with M's
       state (as a ZZ coupling would), each window's turn reversed by every later echo of B. With phi: a common cause
       through B's echo, which is M's state where CX(M,B) ties them (fx-gate-mid per shot, fx-gate by m_pattern) and
       fixed where there is no CX; with psi: a common cause through M's state itself, in every family. No joint
-      event;
+      event. phi_wait: B's turn per window where M waits instead of being measured (default phi);
     - joint: family -> probability per round that A and B flip together; burst: families whose joint flips come in
       runs of consecutive shots;
     - drift: half of the fx-gate-mid circuits get an error rate (A and B apart) growing with k."""
     rng = np.random.default_rng(seed)
     joint = joint or {}
-    phi, psi = np.radians(phi_deg), np.radians(psi_deg)
+    psi = np.radians(psi_deg)
     out = []
     for s in plan:
         n = shots
@@ -247,6 +247,7 @@ def _synthetic(plan, shots, seed, eps=0.0, phi_deg=0.0, psi_deg=0.0, joint=None,
         meas[:, 1:] = rec[:, :-1]
         mstate = meas if s.mid_measured else np.tile(np.array(s.m_pattern), (n, 1))
         echo = mstate if s.gates else np.tile(np.array(s.e_pattern), (n, 1))
+        phi = np.radians(phi_deg if s.mid_measured or phi_wait_deg is None else phi_wait_deg)
         flip_a = rng.random(n) < 1 - (1 - eps) ** (1 - mstate).sum(axis=1)
         sign = 1 - 2 * ((np.cumsum(echo[:, ::-1], axis=1)[:, ::-1] - echo) % 2)
         flip_b = rng.random(n) >= (1 + np.cos((sign * (phi + psi * (1 - 2 * mstate))).sum(axis=1))) / 2
@@ -281,6 +282,26 @@ def test_common_cause_is_not_together(path):
     assert abs(m["fx-gate-mid"]["lam"]) > 3 * m["fx-gate-mid"]["lam_se"]  # the common cause is there
     assert abs(m["parts"]["together"]["sigma"]) < 2
     assert "together" not in m["verdict"], m["verdict"]
+
+
+@pytest.mark.parametrize("phi_wait", [None, 24.0], ids=["same-turn", "waiting-turns-less"])
+def test_b_turn_and_the_echo_path_into_together(phi_wait):
+    """B's turn per round is read off x_B against B's net count of unrefocused windows, in the full round (per shot,
+    from M's record) and with M waiting (per copy, from its pattern). The echo common cause grows with that turn: if
+    it differs with M measured and waiting, the common cause does not cancel in 'together', and the printed estimate
+    c (1 - ratio^2) accounts for what lands there."""
+    plan = F.plan_factorial((1, 2, 4), 8)
+    res = F.analyze(plan, _synthetic(plan, 16384, 3, eps=0.01, phi_deg=30, phi_wait_deg=phi_wait), (4, 2, 5),
+                    window=4096)
+    turn, together = res.metrics["b_turn"], res.metrics["parts"]["together"]
+    assert abs(turn["measured"] - 30) < 0.5 and abs(turn["waiting"] - (phi_wait or 30)) < 0.5, turn
+    assert any(line.startswith("  B's turn per round: CX + M measured 30.") for line in res.lines)
+    if phi_wait is None:
+        assert abs(turn["leak"]) < 3 * turn["leak_se"] + 1e-5
+        assert abs(together["sigma"]) < 2
+    else:
+        assert together["value"] > 0 and turn["leak"] > 10 * turn["leak_se"], (together, turn)
+        assert abs(turn["together_less_leak_sigma"]) < 2, turn
 
 
 ALL = dict.fromkeys(F.FACTORIAL, 0.003)
