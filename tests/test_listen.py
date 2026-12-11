@@ -187,7 +187,7 @@ def test_from_run_refuses_a_run_recorded_with_other_notes(tmp_path, capsys):
 
 
 def test_record_1_on_tuna9_gives_the_readme_numbers():
-    """The committed run of record 1 (README, «Запись 1: результат»): a code change must not move these numbers."""
+    """The committed run of record 1 (docs/noise/microphone.md, «Запись 1: результат»): a code change must not move these numbers."""
     path = Path(__file__).resolve().parents[1] / "runs" / "20261211-063847-listen-replay-qi_Tuna-9.json"
     data = json.loads(path.read_text())
     _, m = L.analyze_replay([F.unpack(s) for s in data["shots"]])

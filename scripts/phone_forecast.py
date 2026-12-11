@@ -1,4 +1,4 @@
-"""Forecast of `qlab phone` on Tuna-9 (README), from a simple noise model; not part of any analysis.
+"""Forecast of `qlab phone` on Tuna-9 (docs/everett-phone.md), from a simple noise model; not part of any analysis.
 
 uv run python scripts/phone_forecast.py [SHOTS]
 

@@ -1,4 +1,4 @@
-"""Telegraph noise of q5 in the Ramsey circuits mid-only-k8 (exploratory, after the data; README, «Ищем сообщение»).
+"""Telegraph noise of q5 in the Ramsey circuits mid-only-k8 (exploratory, after the data; docs/noise/message-hunt.md, «Ищем сообщение»).
 
 uv run python scripts/noise_telegraph.py runs/20261210-142859-fdnc_4-2-5-qi_Tuna-9.json
 
@@ -8,7 +8,7 @@ for an exponential law (coefficient of variation 1), memory (correlation of succ
 strongest line in the spectrum of each state's own dwell sequence above its two lowest bins, which hold a slow drift
 of the mean dwell over the run; successive dwells alternate between the two states, so if the states keep different
 mean times, the joint sequence has a line at its Nyquist frequency that is no rhythm).
-The shot length of about 0.42 ms is from README, «Что мы узнали».
+The shot length of about 0.42 ms is from docs/tuna9-notes.md, «Что мы узнали».
 """
 
 import ast

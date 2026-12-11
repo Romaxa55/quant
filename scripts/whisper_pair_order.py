@@ -5,7 +5,7 @@ uv run python scripts/whisper_pair_order.py runs/20261211-075721-whisper-pair-qi
 The times come from the batch's jobs on the QI server (needs `uv run qi login`); the counts from the run file. QI's
 `queued_at` of a job is when it started on the chip: its order matches the order of `finished_at` in every batch.
 
-Descriptive, required by the plan (README, step 3b, «После прогона, описательно»): the share of batches that ran in
+Descriptive, required by the plan (docs/whisper/step-3b.md, «После прогона, описательно»): the share of batches that ran in
 the ABBA order (q3 q5 q5 q3 or q5 q3 q3 q5), how long the batches and jobs took, and a second estimate of d from the
 real time, P(0) ~ batch + slope x time + d x sender (least squares, one level per batch, a common slope).
 Exploratory, after the data: the mean place of the q3 and q5 circuits inside the batches and d with a straight line in

@@ -1,4 +1,4 @@
-"""Exploratory analysis of the sixth FDNC run (README), written after the data; not part of its plan.
+"""Exploratory analysis of the sixth FDNC run (docs/kalai/run-6-twirl.md), written after the data; not part of its plan.
 
 uv run python scripts/fdnc_run6_explore.py [runs/20261210-230735-fdnc_0-1-4-qi_Tuna-9.json]
 

@@ -1,4 +1,4 @@
-"""Exploratory checks of a `qlab phone` run, made after its data (README); not part of the plan's reading.
+"""Exploratory checks of a `qlab phone` run, made after its data (docs/everett-phone.md); not part of the plan's reading.
 
 uv run python scripts/phone_explore.py runs/20261211-032536-phone-qi_Tuna-9.json
 

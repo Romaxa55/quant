@@ -1,4 +1,4 @@
-"""Numerical check of the sign theorem for the mediated FDNC witness (README, "Теорема о знаке").
+"""Numerical check of the sign theorem for the mediated FDNC witness (docs/kalai/sign-theorem.md, "Теорема о знаке").
 
 uv run python scripts/fdnc_sign_check.py
 

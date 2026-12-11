@@ -1,10 +1,10 @@
-"""Planning numbers for the seventh FDNC run from its calibration run (README), blind to lam.
+"""Planning numbers for the seventh FDNC run from its calibration run (docs/kalai/run-7-calibration.md), blind to lam.
 
 uv run python scripts/fdnc_calib.py RUN.json [SECONDS_PER_CIRCUIT]
 
 For the twirled witness and its untwirled copies: <zx> per k, the error of lam from the jackknife over instances
 and from shot noise alone (their ratio is what the twirl's instance spread adds), its degrees of freedom and the
-one-sided 80% upper bound of the jackknife error. Then the README's rule: the rounds, and the number of twirled
+one-sided 80% upper bound of the jackknife error. Then the plan's rule (docs/kalai/run-7-calibration.md): the rounds, and the number of twirled
 instances per k and preparation that brings the error of lam to TARGET, with the circuits and the time that takes.
 lam itself and y_k are never printed: the rule reads the noise only.
 """

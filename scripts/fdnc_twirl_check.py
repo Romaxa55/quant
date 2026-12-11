@@ -1,4 +1,4 @@
-"""Model checks of the Pauli-twirled FDNC witness (README, the sixth run's plan).
+"""Model checks of the Pauli-twirled FDNC witness (docs/kalai/run-6-twirl.md, the sixth run's plan).
 
 uv run python scripts/fdnc_twirl_check.py coherent [eps]                  # aer: coherent CZ errors, ~10 s
 uv run python scripts/fdnc_twirl_check.py calibrate TWIRL COPIES SHOTS REPS  # stim: are the errors right? slow
