@@ -15,8 +15,10 @@ the readout and preparation factor from the no-gate circuits. The same chain giv
   G     how much dp moves lam: the instances' own flips at window j and at the end, through the fit's coefficients.
 
 dp is per window and to first order. B's own flips p_B in the window put a factor 1/(1 - 2 p_B) into both the probe's
-ln<x_B> and the instances' covariance; it cancels in G dp, so it is left out of both. Being first order, G dp
-overshoots at large dp: by a few percent at dp = 0.02 (tests), far beyond where MOVE_MAX already blocks the verdict.
+ln<x_B> and the instances' covariance; it cancels in G dp, so it is left out of both (the printed dp is in units of
+1/(1 - 2 p_B)). Being first order, G dp overshoots at large dp: by about 8% at dp = 0.02 (exact chain; 9% with
+p_B = 0.05), far beyond where MOVE_MAX already blocks the verdict. The correction is G dp = -(G / 2D) dln<x_B>, so it
+rests on the ratio G/D, which hardly depends on the fitted q and g (docs/kalai/run-7c.md).
 """
 
 from __future__ import annotations
@@ -28,7 +30,9 @@ from dataclasses import dataclass
 import numpy as np
 
 PROBE_MIN = 8  # pairs: the error of dp comes from their spread
-MOVE_MAX = 2.0  # dp may move lam by at most this many of lam's errors; beyond that the correction rests on the chain
+MOVE_MAX = 2.0  # dp may move lam by at most this many of lam's errors: so strong a dependence of B's error on A is
+# likely outside M's window too (the CX parts, the readout), where the probes do not measure it
+EDGE = (0.099, 0.595)  # q, g at or beyond these: the fit sits on the search grid's edge (printed, blocks nothing)
 
 
 def _steps(q: float, g: float, probe: bool) -> tuple[np.ndarray, np.ndarray]:
@@ -106,6 +110,7 @@ class ProbeReading:
     dp_se: float
     dp_dof: float
     gain: float  # G: lam moves by gain * dp
+    at_edge: bool = False  # the chain's fit sits on the search grid's edge
 
 
 def probe_reading(pairs: dict[int, list[tuple[float, float, float, float]]], z_inst: dict[int, tuple[float, float]],
@@ -127,6 +132,8 @@ def probe_reading(pairs: dict[int, list[tuple[float, float, float, float]]], z_i
         z_probe[k] = (float(a[:, 0].mean()), float(a[:, 0].std(ddof=1) / math.sqrt(len(a))))
     q, g, c2, c2_dof = fit_chain(z_inst, z_probe, z0)
     windows = {k: excess_windows(q, g, k) for k in pairs}
+    if any(d <= 0 for d in windows.values()):
+        raise ValueError(f"the chain gives no extra windows for the probes (D = {windows}): q = {q:.3f}, g = {g:.3f}")
     parts = [(-dlnx[k][0] / (2 * windows[k]), dlnx[k][1] / (2 * windows[k]), len(pairs[k]) - 1) for k in pairs]
     w = [1 / se ** 2 if se > 0 else math.inf for _, se, _ in parts]
     if any(math.isinf(x) for x in w):  # noiseless (a simulation): plain mean
@@ -137,7 +144,7 @@ def probe_reading(pairs: dict[int, list[tuple[float, float, float, float]]], z_i
         dp_dof = sum(n for _, _, n in parts)
     gain = math.exp(-slope) * sum(c * math.exp(y[k]) * ratio_slope(q, g, k) for k, c in coeffs.items())
     return ProbeReading({k: len(v) for k, v in pairs.items()}, dlnx, q, g, c2, c2_dof, windows, dp, dp_se, dp_dof,
-                        gain)
+                        gain, q >= EDGE[0] or g >= EDGE[1])
 
 
 def pairs_of(settings: Sequence, zx: Sequence[tuple[float, float]]) -> dict[int, list[tuple[float, float, float, float]]]:

@@ -406,7 +406,8 @@ def _probe_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], tw: Mi
     lines.append("    ln<x_B> probe minus its instance: " + "  ".join(
         f"k={k}: {m:+.4f} +- {e:.4f} ({pr.pairs[k]} pairs)" for k, (m, e) in sorted(pr.dlnx.items())))
     lines.append(f"    A's flips (chain fitted to <z_A> of instances and probes): q = {pr.q:.4f} per round, decay in "
-                 f"M's window g = {pr.g:.3f}, chi2 {pr.chi2:.1f} / {pr.chi2_dof}; the probe's A waits in |1> in "
+                 f"M's window g = {pr.g:.3f}, chi2 {pr.chi2:.1f} / {pr.chi2_dof}"
+                 + (" (on the search grid's edge)" if pr.at_edge else "") + "; the probe's A waits in |1> in "
                  + ", ".join(f"{d:.2f}" for _, d in sorted(pr.windows.items())) + " more windows")
     lines.append(f"    dp = {pr.dp:+.5f} +- {t_quantile(0.025, pr.dp_dof) * pr.dp_se:.5f} (95%, {pr.dp_dof:.0f} dof); "
                  f"it moves lam by G dp = {move:+.5f} (G = {pr.gain:.3f}; lam's error {tw.lam_se:.5f})")
@@ -415,7 +416,7 @@ def _probe_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], tw: Mi
     metrics["probe"] = {"pairs": pr.pairs, "dlnx": pr.dlnx, "q": pr.q, "g": pr.g, "chi2": pr.chi2,
                         "chi2_dof": pr.chi2_dof, "windows": pr.windows, "dp": pr.dp, "dp_se": pr.dp_se,
                         "dp_dof": pr.dp_dof, "gain": pr.gain, "move": move, "lam_corrected": corrected.lam,
-                        "lam_corrected_se": lam_se, "lam_corrected_dof": dof}
+                        "lam_corrected_se": lam_se, "lam_corrected_dof": dof, "at_edge": pr.at_edge}
     if not (math.isfinite(move) and math.isfinite(lam_se)):
         flags.append("B's dependence on A's state: dp or its effect on lam is not a number")
     elif abs(move) > MOVE_MAX * tw.lam_se:

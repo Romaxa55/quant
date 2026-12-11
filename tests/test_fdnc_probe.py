@@ -15,7 +15,7 @@ def test_a_probe_differs_from_its_instance_only_in_a_s_window_pauli(monkeypatch)
     monkeypatch.setattr(S, "_paulis", lambda on: [("pauli", q, p) for q, p in on.items()])  # keep I: align by place
     for k in (1, 2, 4, 8):
         for sa, sb in A0:
-            for t in range(12):
+            for t in range(40):  # 320 pairs
                 probe = S.build_ops(F.Setting("probe", k, sa, sb, instance=t), (4, 2, 5))
                 twin = S.build_ops(F.Setting("twirled", k, sa, sb, instance=t, window_a="IZ"), (4, 2, 5))
                 diff = [(p, q) for p, q in zip(probe, twin, strict=True) if p != q]
