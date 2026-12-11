@@ -58,6 +58,8 @@
   .topics .hot { border-color: var(--blue); }
   .topics .hot b { color: var(--blue); }
   .simbadge { position: absolute; right: 140px; top: 118px; font-size: 32px; color: var(--orange); border: 3px solid var(--orange); border-radius: 12px; padding: 8px 20px; letter-spacing: 0.03em; }
+  ul.plain li.warnli { color: var(--orange); }
+  ul.plain li.warnli::before { background: var(--orange); }
 </style></head><body>
 <section class="slide">
   <div class="kicker" style="text-transform:none;font-size:34px">github.com/Romaxa55/quant</div>
@@ -75,7 +77,7 @@
 <section class="slide" style="justify-content:center">
   <div class="kicker">quant · опыт на настоящем чипе</div>
   <h1>Шёпот: машина времени на кубитах</h1>
-  <div class="sub">отправляем сообщение в 02:00 UTC и слушаем, не придёт ли оно раньше — из будущего</div>
+  <div class="sub">сообщение со временем 02:00 UTC: слушаем до отправки, не придёт ли оно раньше — из будущего</div>
   <div class="foot"><span>маяк со временем · шёпот кубитов</span><span>QuTech Tuna-9 · 11 декабря 2026</span></div>
 </section>
 <section class="slide">
@@ -89,7 +91,7 @@
     <div class="col card center" style="display:flex;flex-direction:column;gap:18px">
       <div class="big"><b>бит 1</b>: передатчик измерили</div>
       <div class="row" style="justify-content:center;gap:40px"><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><svg width="180" height="180" viewBox="0 0 180 180"><circle cx="90" cy="90" r="78" fill="#232323" stroke="#338ced" stroke-width="5"/><line x1="90" y1="90" x2="119.1" y2="144.7" stroke="#efefef" stroke-width="7" stroke-linecap="round"/><circle cx="90" cy="90" r="9" fill="#efefef"/></svg><div class="note">q1</div></div><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><svg width="180" height="180" viewBox="0 0 180 180"><circle cx="90" cy="90" r="78" fill="#232323" stroke="#e76624" stroke-width="5" stroke-dasharray="0"/><rect x="58" y="58" width="64" height="64" rx="8" fill="#e76624"/></svg><div class="note">q3</div></div><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><svg width="180" height="180" viewBox="0 0 180 180"><circle cx="90" cy="90" r="78" fill="#232323" stroke="#338ced" stroke-width="5"/><line x1="90" y1="90" x2="37.4" y2="122.9" stroke="#efefef" stroke-width="7" stroke-linecap="round"/><circle cx="90" cy="90" r="9" fill="#efefef"/></svg><div class="note">q6</div></div></div>
-      <div class="note">измерение посреди программы поворачивает соседей</div>
+      <div class="note">измерение посреди программы поворачивает другие кубиты, в том числе приёмники</div>
     </div>
   </div>
   <div class="foot"><span>один бит = одна программа на чипе · поворот на схеме условный</span><span>приёмники q1 и q6, передатчик q3</span></div>
@@ -98,9 +100,9 @@
   <h2>Насколько громко</h2>
   <div class="row" style="flex:1">
     <div class="col">
-      <div class="hero">5% → 94%</div>
+      <div class="hero">5% → 95%</div>
       <div class="big" style="margin-top:36px">вероятность исхода «0» у q1, когда передатчик молчит и когда его измерили</div>
-      <div class="note" style="margin-top:28px">по калибровке, до отправки (QI 996020–996027)</div>
+      <div class="note" style="margin-top:28px">по прогону отправки, 11 декабря 01:23 UTC</div>
     </div>
   </div>
 </section>
@@ -112,31 +114,32 @@
     <li>32 бита — 32 программы, бит 1: передатчик измерен</li>
     <li>порядок перемешан заранее: дрейф чипа не нарисует узор</li>
     <li>время, формат и углы декодера опубликованы в репозитории до опыта</li>
+    <li class="warnli">отступление от плана: ушло раньше штампа, в 01:23 UTC, — решение владельца</li>
   </ul>
 </section>
 <section class="slide">
   <h2>Три шага</h2>
   <div class="path" style="margin-top:40px">
-    <span class="step done">до 02:00 · слушаем<br><small>передатчик молчит</small></span><span class="arrow">→</span>
-    <span class="step done">02:00 · посылаем<br><small>32 бита времени</small></span><span class="arrow">→</span>
+    <span class="step done">10 дек. 23:22 · слушаем «до»<br><small>передатчик молчит</small></span><span class="arrow">→</span>
+    <span class="step done">01:23 · посылаем<br><small>32 бита, штамп 02:00</small></span><span class="arrow">→</span>
     <span class="step done">после · слушаем<br><small>нет ли эха</small></span>
   </div>
   <div class="big" style="margin-top:80px">Если сообщение появится в «до», оно пришло <span class="accent">из будущего</span>.</div>
   <div class="note" style="margin-top:24px">Время каждого шага записывает сервер QI, а не мы.</div>
 </section>
 <section class="slide">
-  <div class="simbadge">МОДЕЛЬ по калибровке</div><h2>Представим: сообщение дошло</h2>
+  <h2>Сообщение дошло</h2>
   <div class="legend"><span><svg width="30" height="30"><circle cx="15" cy="15" r="12" fill="#338ced"/></svg>бит 1: передатчик измерен</span><span><svg width="30" height="30"><circle cx="15" cy="15" r="10" fill="none" stroke="#e76624" stroke-width="4"/></svg>бит 0: передатчик молчит</span></div>
-  <svg width="1640" height="560" viewBox="0 0 1640 560" role="img" aria-label="P(0) q1 по схемам"><line x1="90" y1="500" x2="1620" y2="500" stroke="#383838" stroke-width="2"/><text x="76" y="511" text-anchor="end" font-size="30" fill="#9c9c9c">0</text><line x1="90" y1="270.0" x2="1620" y2="270.0" stroke="#383838" stroke-width="2"/><text x="76" y="281.0" text-anchor="end" font-size="30" fill="#9c9c9c">0,5</text><line x1="90" y1="40" x2="1620" y2="40" stroke="#383838" stroke-width="2"/><text x="76" y="51" text-anchor="end" font-size="30" fill="#9c9c9c">1</text><text x="110" y="552" text-anchor="start" font-size="26" fill="#9c9c9c">32 программы по порядку →</text><circle cx="110.0" cy="479.1" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="158.1" cy="473.7" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="206.1" cy="476.9" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="254.2" cy="476.6" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="302.3" cy="68.5" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="350.3" cy="68.0" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="398.4" cy="478.4" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="446.5" cy="477.7" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="494.5" cy="475.5" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="542.6" cy="65.3" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="590.6" cy="62.4" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="638.7" cy="475.0" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="686.8" cy="67.7" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="734.8" cy="66.3" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="782.9" cy="67.8" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="831.0" cy="475.6" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="879.0" cy="474.3" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="927.1" cy="69.1" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="975.2" cy="477.3" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1023.2" cy="66.9" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1071.3" cy="67.5" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1119.4" cy="477.0" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1167.4" cy="476.8" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1215.5" cy="474.5" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1263.5" cy="65.7" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1311.6" cy="66.3" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1359.7" cy="66.1" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1407.7" cy="475.2" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1455.8" cy="477.8" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1503.9" cy="475.9" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1551.9" cy="66.2" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1600.0" cy="475.1" r="11" fill="none" stroke="#e76624" stroke-width="4"/><text x="1624" y="40.68840680803572" text-anchor="end" font-size="32" fill="#efefef">бит 1</text><text x="1624" y="528.2350802951389" text-anchor="end" font-size="32" fill="#efefef">бит 0</text><text x="820.0" y="280.0" text-anchor="middle" font-size="64" fill="#9c9c9c" opacity="0.5">МОДЕЛЬ</text></svg>
+  <svg width="1640" height="560" viewBox="0 0 1640 560" role="img" aria-label="P(0) q1 по схемам"><line x1="90" y1="500" x2="1620" y2="500" stroke="#383838" stroke-width="2"/><text x="76" y="511" text-anchor="end" font-size="30" fill="#9c9c9c">0</text><line x1="90" y1="270.0" x2="1620" y2="270.0" stroke="#383838" stroke-width="2"/><text x="76" y="281.0" text-anchor="end" font-size="30" fill="#9c9c9c">0,5</text><line x1="90" y1="40" x2="1620" y2="40" stroke="#383838" stroke-width="2"/><text x="76" y="51" text-anchor="end" font-size="30" fill="#9c9c9c">1</text><text x="110" y="552" text-anchor="start" font-size="26" fill="#9c9c9c">32 программы по порядку →</text><circle cx="110.0" cy="476.9" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="158.1" cy="474.3" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="206.1" cy="475.4" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="254.2" cy="472.7" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="302.3" cy="66.8" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="350.3" cy="65.6" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="398.4" cy="475.5" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="446.5" cy="476.1" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="494.5" cy="473.0" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="542.6" cy="65.0" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="590.6" cy="66.6" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="638.7" cy="473.2" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="686.8" cy="64.4" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="734.8" cy="66.6" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="782.9" cy="65.4" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="831.0" cy="473.8" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="879.0" cy="476.2" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="927.1" cy="65.4" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="975.2" cy="475.0" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1023.2" cy="63.9" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1071.3" cy="57.1" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1119.4" cy="474.8" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1167.4" cy="474.8" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1215.5" cy="477.3" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1263.5" cy="66.3" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1311.6" cy="66.6" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1359.7" cy="64.5" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1407.7" cy="477.9" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1455.8" cy="476.5" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1503.9" cy="475.4" r="11" fill="none" stroke="#e76624" stroke-width="4"/><circle cx="1551.9" cy="68.5" r="13" fill="#338ced" stroke="#191919" stroke-width="2"/><circle cx="1600.0" cy="475.7" r="11" fill="none" stroke="#e76624" stroke-width="4"/><text x="1624" y="39.184326171875" text-anchor="end" font-size="32" fill="#efefef">бит 1</text><text x="1624" y="527.2524142795139" text-anchor="end" font-size="32" fill="#efefef">бит 0</text></svg>
   <div class="row" style="margin-top:6px;gap:40px;align-items:center">
-    <div class="note">q1, вероятность исхода «0» в каждой из 32 программ · модель: настоящий прогон «до» + сдвиг из калибровки, расшифровка нашим кодом</div>
+    <div class="note">q1, вероятность исхода «0» в каждой из 32 программ · прогон отправки, ушёл в 01:23 UTC</div>
   </div>
   <div class="foot"><span>расшифровка: <b style="color:#efefef">2026-12-11 02:00:00 UTC</b></span><span><b style="color:#efefef">32 из 32</b> бит · 75 σ</span></div>
 </section>
 <section class="slide">
-  <div class="simbadge">МОДЕЛЬ по калибровке</div><h2>Бит за битом</h2>
+  <h2>Бит за битом</h2>
   <div class="bits"><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>1</b><span>1</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div><div class="cell ok"><b>0</b><span>0</span></div></div>
-  <div class="note" style="margin-top:26px">сверху — принятый бит, снизу — отправленный; синяя рамка — совпал</div>
+  <div class="note" style="margin-top:26px">сверху — принятый бит, снизу — время маяка; синяя рамка — совпал</div>
   <div class="hero" style="font-size:140px;margin-top:40px">32 из 32</div>
   <div class="big">2026-12-11 02:00:00 UTC</div>
 </section>
@@ -175,15 +178,15 @@
     <tr><td>слова из 6+ букв</td><td>29</td><td>33</td></tr>
     <tr><td>сообщение по кругу</td><td>0 из 3806</td><td>0</td></tr>
   </table>
-  <div class="note" style="margin-top:24px">168 млн бит · нашли ноты электроники и мерцание кубита q5 — физика, не текст</div>
+  <div class="note" style="margin-top:24px">168 млн бит, разведка (ветка noise) · ноты — по-видимому, электроника чипа; мерцание кубита q5 — физика, не текст</div>
 </section>
 <section class="slide">
   <h2>Итог</h2>
   <ul class="plain">
     <li>из будущего пока ничего: «до» — 0,0 σ</li>
-    <li>как выглядит приём — показали на модели; настоящая отправка — 02:00 UTC, итог в README</li>
-    
-    <li>приёмник знает, как выглядит настоящий приём, и не путает его с шумом</li>
+    <li>маяк дошёл в настоящем: 32 из 32, 75 σ</li>
+    <li>«после»: эха нет (−0,8 σ)</li>
+    <li>приёмник отличает настоящий приём от шума</li>
   </ul>
   <div class="big" style="margin-top:50px">Боб, формат — в репозитории. <span class="accent">Мы слушаем.</span></div>
   <div class="foot"><span>github.com/Romaxa55/quant</span><span>QuTech Tuna-9 · декабрь 2026</span></div>

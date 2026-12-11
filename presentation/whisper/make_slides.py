@@ -7,6 +7,8 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+RULE_SIGMA = 5  # step 4: q1 above 5 errors = the beacon got through; |z| <= 5 = nothing
+CAL_LO, CAL_HI = 0.042, 0.929  # q1 P(0), q3 silent / measured, decoder basis 152.4 deg (QI 996020-996027)
 BLUE, ORANGE, TEXT, TEXT2, LINE, SURF2, MUTED = "#338ced", "#e76624", "#efefef", "#9c9c9c", "#383838", "#232323", "#5a5a5a"
 
 
@@ -129,7 +131,7 @@ def main() -> None:
     s.append('''<section class="slide" style="justify-content:center">
   <div class="kicker">quant · опыт на настоящем чипе</div>
   <h1>Шёпот: машина времени на кубитах</h1>
-  <div class="sub">отправляем сообщение в 02:00 UTC и слушаем, не придёт ли оно раньше — из будущего</div>
+  <div class="sub">сообщение со временем 02:00 UTC: слушаем до отправки, не придёт ли оно раньше — из будущего</div>
   <div class="foot"><span>маяк со временем · шёпот кубитов</span><span>QuTech Tuna-9 · 11 декабря 2026</span></div>
 </section>''')
 
@@ -144,22 +146,24 @@ def main() -> None:
     <div class="col card center" style="display:flex;flex-direction:column;gap:18px">
       <div class="big"><b>бит 1</b>: передатчик измерили</div>
       <div class="row" style="justify-content:center;gap:40px">{labelled(dial(152, BLUE), "q1")}{labelled(sender(True), "q3")}{labelled(dial(-122, BLUE), "q6")}</div>
-      <div class="note">измерение посреди программы поворачивает соседей</div>
+      <div class="note">измерение посреди программы поворачивает другие кубиты, в том числе приёмники</div>
     </div>
   </div>
   <div class="foot"><span>один бит = одна программа на чипе · поворот на схеме условный</span><span>приёмники q1 и q6, передатчик q3</span></div>
 </section>''')
 
     model = bool(send and send.get("model"))
+    got = bool(send and send["receivers"]["q1"]["sigma"] > RULE_SIGMA)  # rule 1 of step 4: q1 above 5 errors
+    sent_at = (send or {}).get("sent_utc", "")
     badge = '<div class="simbadge">МОДЕЛЬ по калибровке</div>' if model else ""
-    if send and not model:
+    if send and not model and got:
         q1 = send["receivers"]["q1"]
         ones = [p for p, b in zip(q1["p0"], send["f"], strict=True) if b]
         zeros = [p for p, b in zip(q1["p0"], send["f"], strict=True) if not b]
         hi, lo = sum(ones) / len(ones), sum(zeros) / len(zeros)
-        src = "по прогону отправки, 11 декабря 02:00 UTC"
+        src = f"по прогону отправки, 11 декабря {sent_at} UTC"
     else:
-        hi, lo, src = 0.94, 0.05, "по калибровке, до отправки (QI 996020–996027)"
+        hi, lo, src = CAL_HI, CAL_LO, "по калибровке, до отправки (QI 996020–996027, базис декодера)"
     s.append(f'''<section class="slide">
   <h2>Насколько громко</h2>
   <div class="row" style="flex:1">
@@ -171,7 +175,9 @@ def main() -> None:
   </div>
 </section>''')
 
-    s.append('''<section class="slide">
+    early = (f'<li class="warnli">отступление от плана: ушло раньше штампа, в {sent_at} UTC, — решение владельца</li>'
+             if send and not model and sent_at and sent_at < "02:00" else "")
+    s.append(f'''<section class="slide">
   <h2>Маяк — это время</h2>
   <div class="big">2026-12-11 02:00:00 UTC = 1796954400 секунд</div>
   <div class="mono">01101011 00011011 01011001 00100000</div>
@@ -179,15 +185,17 @@ def main() -> None:
     <li>32 бита — 32 программы, бит 1: передатчик измерен</li>
     <li>порядок перемешан заранее: дрейф чипа не нарисует узор</li>
     <li>время, формат и углы декодера опубликованы в репозитории до опыта</li>
+    {early}
   </ul>
 </section>''')
 
-    s.append('''<section class="slide">
+    real = bool(send and not model)
+    s.append(f'''<section class="slide">
   <h2>Три шага</h2>
   <div class="path" style="margin-top:40px">
-    <span class="step done">до 02:00 · слушаем<br><small>передатчик молчит</small></span><span class="arrow">→</span>
-    <span class="step done">02:00 · посылаем<br><small>32 бита времени</small></span><span class="arrow">→</span>
-    <span class="step done">после · слушаем<br><small>нет ли эха</small></span>
+    <span class="step done">10 дек. 23:22 · слушаем «до»<br><small>передатчик молчит</small></span><span class="arrow">→</span>
+    <span class="step{" done" if real else ""}">{sent_at or "02:00"} · посылаем<br><small>32 бита, штамп 02:00</small></span><span class="arrow">→</span>
+    <span class="step{" done" if after else ""}">после · слушаем<br><small>нет ли эха</small></span>
   </div>
   <div class="big" style="margin-top:80px">Если сообщение появится в «до», оно пришло <span class="accent">из будущего</span>.</div>
   <div class="note" style="margin-top:24px">Время каждого шага записывает сервер QI, а не мы.</div>
@@ -196,18 +204,18 @@ def main() -> None:
     if send:
         q1 = send["receivers"]["q1"]
         s.append(f'''<section class="slide">
-  {badge}<h2>{"Представим: сообщение дошло" if model else "Так выглядит сообщение, которое дошло"}</h2>
+  {badge}<h2>{"Представим: сообщение дошло" if model else "Сообщение дошло" if got else "Маяк не дошёл: правило 1 не выполнено"}</h2>
   {legend("бит 1: передатчик измерен", "бит 0: передатчик молчит")}
   {strip_chart(send, "q1", "бит 1", "бит 0", sim=model)}
   <div class="row" style="margin-top:6px;gap:40px;align-items:center">
-    <div class="note">q1, вероятность исхода «0» в каждой из 32 программ · {"модель: настоящий прогон «до» + сдвиг из калибровки, расшифровка нашим кодом" if model else "прогон отправки, 02:00 UTC"}</div>
+    <div class="note">q1, вероятность исхода «0» в каждой из 32 программ · {"модель: настоящий прогон «до» + сдвиг из калибровки, расшифровка нашим кодом" if model else f"прогон отправки, ушёл в {sent_at} UTC"}</div>
   </div>
   <div class="foot"><span>расшифровка: <b style="color:{TEXT}">{q1["decoded_utc"]}</b></span><span><b style="color:{TEXT}">{q1["agree"]} из 32</b> бит · {ru(q1["sigma"], 0)} σ</span></div>
 </section>''')
         s.append(f'''<section class="slide">
   {badge}<h2>Бит за битом</h2>
   {bit_strip(send, "q1")}
-  <div class="note" style="margin-top:26px">сверху — принятый бит, снизу — отправленный; синяя рамка — совпал</div>
+  <div class="note" style="margin-top:26px">сверху — принятый бит, снизу — время маяка; синяя рамка — совпал</div>
   <div class="hero" style="font-size:140px;margin-top:40px">{q1["agree"]} из 32</div>
   <div class="big">{q1["decoded_utc"]}</div>
 </section>''')
@@ -251,23 +259,27 @@ def main() -> None:
     <tr><td>слова из 6+ букв</td><td>29</td><td>33</td></tr>
     <tr><td>сообщение по кругу</td><td>0 из 3806</td><td>0</td></tr>
   </table>
-  <div class="note" style="margin-top:24px">168 млн бит · нашли ноты электроники и мерцание кубита q5 — физика, не текст</div>
+  <div class="note" style="margin-top:24px">168 млн бит, разведка (ветка noise) · ноты — по-видимому, электроника чипа; мерцание кубита q5 — физика, не текст</div>
 </section>''')
 
     after_line = ""
     if after:
         qa = after["receivers"]["q1"]
-        after_line = f'<li>«после»: эха нет ({ru(qa["sigma"], 1)} σ)</li>' if abs(qa["sigma"]) <= 5 else \
+        after_line = f'<li>«после»: эха нет ({ru(qa["sigma"], 1)} σ)</li>' if abs(qa["sigma"]) <= RULE_SIGMA else \
             f'<li>«после»: разница {ru(qa["sigma"], 1)} σ — проверяем</li>'
-    sent_line = ('<li>как выглядит приём — показали на модели; настоящая отправка — 02:00 UTC, итог в README</li>'
-                 if model else f'<li>маяк дошёл в настоящем: {send["receivers"]["q1"]["agree"]} из 32</li>' if send else "")
+    sent_line = ('<li>как выглядит приём — показали на модели; настоящая отправка — итог в README</li>' if model else
+                 f'<li>маяк дошёл в настоящем: {send["receivers"]["q1"]["agree"]} из 32, {ru(send["receivers"]["q1"]["sigma"], 0)} σ</li>'
+                 if got else f'<li>маяк в настоящем не дошёл ({ru(send["receivers"]["q1"]["sigma"], 1)} σ): шаг 4 ничего не говорит</li>'
+                 if send else "")
+    know = ('<li>приёмник отличает настоящий приём от шума</li>' if got else
+            '<li>как выглядит приём, мы знаем по модели; настоящий приём — в README</li>' if model else "")
     s.append(f'''<section class="slide">
   <h2>Итог</h2>
   <ul class="plain">
-    <li>из будущего пока ничего: «до» — {ru(before["receivers"]["q1"]["sigma"], 1)} σ</li>
+    {f'<li>из будущего пока ничего: «до» — {ru(before["receivers"]["q1"]["sigma"], 1)} σ</li>' if before else ""}
     {sent_line}
     {after_line}
-    <li>приёмник знает, как выглядит настоящий приём, и не путает его с шумом</li>
+    {know}
   </ul>
   <div class="big" style="margin-top:50px">Боб, формат — в репозитории. <span class="accent">Мы слушаем.</span></div>
   <div class="foot"><span>github.com/Romaxa55/quant</span><span>QuTech Tuna-9 · декабрь 2026</span></div>
