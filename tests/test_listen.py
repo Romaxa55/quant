@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -170,3 +171,30 @@ def test_replay_from_run_and_record_2_is_refused(tmp_path, capsys):
         assert "withdrawn" in capsys.readouterr().err
     assert main(["listen", "--replay", "-s", "8192"]) == 2
     assert "131072" in capsys.readouterr().err
+
+
+def test_from_run_refuses_a_run_recorded_with_other_notes(tmp_path, capsys):
+    from qlab.cli import main
+
+    shots, exp = _replay_shots(), X.listen_replay()
+    meta = json.loads(json.dumps(exp.meta))
+    meta["notes"]["fdnc-bellp-direct-ZZ"]["0"] += 1
+    run = tmp_path / "replay.json"
+    run.write_text(json.dumps({"experiment": "listen-replay", "backend": "Tuna-9", "job_ids": ["1"],
+                               "counts": [{} for _ in shots], "meta": meta, "shots": [F.pack(s) for s in shots]}))
+    assert main(["listen", "--replay", "--from-run", str(run)]) == 2
+    assert "other notes" in capsys.readouterr().err
+
+
+def test_record_1_on_tuna9_gives_the_readme_numbers():
+    """The committed run of record 1 (README, «Запись 1: результат»): a code change must not move these numbers."""
+    path = Path(__file__).resolve().parents[1] / "runs" / "20261211-063847-listen-replay-qi_Tuna-9.json"
+    data = json.loads(path.read_text())
+    _, m = L.analyze_replay([F.unpack(s) for s in data["shots"]])
+    assert sum(v["repeated"] for v in m["notes"].values()) == 12
+    assert all(v["bin"] == v["archive_bin"] for v in m["notes"].values())
+    par = m["parallelogram"]
+    assert (par["holds"], par["D"], par["spread"], par["implied_by_notes"]) == (True, 10898, 0, True)
+    pads = m["pads"]
+    assert (pads["kind"], pads["mismatch"], pads["base"]) == ("linear", 1, 52103)
+    assert [pads["lines"][str(p)]["bin"] for p in L.PADS] == [21903, 35164, 38842]

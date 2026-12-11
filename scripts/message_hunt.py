@@ -1,6 +1,7 @@
 """Is there a message anywhere in the saved shots? A search over the whole archive, known patterns and blind.
 
-uv run python scripts/message_hunt.py [REPO_ROOT]   (reads REPO_ROOT/runs and REPO_ROOT/.worktrees/*/runs, each file once)
+uv run python scripts/message_hunt.py RUN.json ...   (the given run files)
+uv run python scripts/message_hunt.py [REPO_ROOT]   (REPO_ROOT/runs and REPO_ROOT/.worktrees/*/runs, each file once)
 
 Streams: every classical bit of every circuit in shot order ("bit j"), and each circuit's rows (all bits of shot 1,
 then shot 2, ...). The null of every blind test is the same stream with its shots shuffled in time: rows keep each
@@ -44,33 +45,40 @@ WORDS_MIN = 5
 DICT = "/usr/share/dict/words"
 
 
-def streams(root: str):
+def run_files(args: list[str]) -> list[str]:
+    if args and all(a.endswith(".json") for a in args):
+        return args
+    root = args[0] if args else "."
+    return [path for d in [os.path.join(root, "runs")] + sorted(glob.glob(os.path.join(root, ".worktrees/*/runs")))
+            for path in sorted(glob.glob(os.path.join(d, "*.json")))]
+
+
+def streams(paths: list[str]):
     seen = set()
-    for d in [os.path.join(root, "runs")] + sorted(glob.glob(os.path.join(root, ".worktrees/*/runs"))):
-        for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            base = os.path.basename(path)
-            if base in seen:
+    for path in paths:
+        base = os.path.basename(path)
+        if base in seen:
+            continue
+        try:
+            data = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        shots = data.get("shots") or []
+        if not any(isinstance(s, dict) and "bits_b64" in s for s in shots):
+            continue
+        seen.add(base)
+        names = data.get("meta", {}).get("circuits") or data.get("meta", {}).get("settings") or []
+        if isinstance(names, str):
+            names = ast.literal_eval(names)
+        for i, s in enumerate(shots):
+            if not (isinstance(s, dict) and "bits_b64" in s):
                 continue
-            try:
-                data = json.load(open(path))
-            except (OSError, ValueError):
-                continue
-            shots = data.get("shots") or []
-            if not any(isinstance(s, dict) and "bits_b64" in s for s in shots):
-                continue
-            seen.add(base)
-            names = data.get("meta", {}).get("circuits") or data.get("meta", {}).get("settings") or []
-            if isinstance(names, str):
-                names = ast.literal_eval(names)
-            for i, s in enumerate(shots):
-                if not (isinstance(s, dict) and "bits_b64" in s):
-                    continue
-                m = F.unpack(s).astype(np.uint8)
-                nm = names[i] if i < len(names) else f"#{i}"
-                for j in range(m.shape[1]):
-                    yield f"{base}:{nm}:bit{j}", m[:, j:j + 1]
-                if m.shape[1] > 1:
-                    yield f"{base}:{nm}:rows", m
+            m = F.unpack(s).astype(np.uint8)
+            nm = names[i] if i < len(names) else f"#{i}"
+            for j in range(m.shape[1]):
+                yield f"{base}:{nm}:bit{j}", m[:, j:j + 1]
+            if m.shape[1] > 1:
+                yield f"{base}:{nm}:rows", m
 
 
 def windows(x: np.ndarray, w: int) -> np.ndarray:
@@ -209,7 +217,7 @@ def best_comb(x: np.ndarray) -> tuple[float, int]:
 
 
 def main() -> None:
-    root = sys.argv[1] if len(sys.argv) > 1 else "."
+    paths = run_files(sys.argv[1:])
     rng = np.random.default_rng(SEED)
     vocab = {w.strip().lower() for w in open(DICT) if len(w.strip()) >= WORDS_MIN} if os.path.exists(DICT) else set()
     pats = patterns()
@@ -220,7 +228,7 @@ def main() -> None:
     words_real, words_shuf = Counter(), Counter()
     zc, rep_real, rep_shuf, keep_real, keep_shuf = [], 0, 0, [], []
     comb_real, comb_shuf = [], []
-    for label, m in streams(root):
+    for label, m in streams(paths):
         x = m.reshape(-1)
         xs = m[rng.permutation(m.shape[0])].reshape(-1)
         n_streams += 1
@@ -286,6 +294,8 @@ def main() -> None:
           f"{np.median(cs):.2f}; above 6: real {int((cr > 6).sum())}, shuffled {int((cs > 6).sum())}; strongest:")
     for c in sorted(comb_real, reverse=True)[:5]:
         print(f"  z {c[0]:.1f} at period {c[1]}: {c[2]}")
+    best = max(comb_shuf)
+    print(f"  strongest shuffled: z {best[0]:.1f} at period {best[1]}: {best[2]}")
 
 
 if __name__ == "__main__":

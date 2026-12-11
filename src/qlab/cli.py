@@ -362,6 +362,10 @@ def _listen_from_run(args, exp: X.Experiment) -> int:
             raise ValueError(f"{path.name} is not a run of these microphone circuits")
         if len(data.get("shots", [])) != len(names) or not all("bits_b64" in s for s in data["shots"]):
             raise ValueError(f"{path.name} has no per-shot data for every circuit")
+        for key in ("triple", "notes", "pads", "copies"):
+            if data["meta"].get(key) != json.loads(json.dumps(exp.meta[key])):
+                raise ValueError(f"{path.name} was recorded with other {key} than the code has now; re-analysing it "
+                                 "with the current rules would compare it against the wrong reference")
         shots = [F.unpack(s) for s in data["shots"]]
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
