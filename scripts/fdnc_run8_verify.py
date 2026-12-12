@@ -4,9 +4,9 @@ uv run python scripts/fdnc_run8_verify.py [runs/20261212-060207-fdnc_4-2-5-qi_Tu
 
 Needs a Quantum Inspire login (`qi login`). Rebuilds the experiment from the plan's command, fetches every batch of the
 run from QI again and checks: the files on the server are the code's (cQASM, after transpiling for Tuna-9), every
-batch ran on Tuna-9, the circuit names match the run file, and counts and per-shot bits (their order too) match the run
-file. Prints when the first and the last batch were created and finished on the server, for the timeline against the
-plan's commit.
+batch ran on Tuna-9, the batches hold no circuits of other experiments, the circuit names match the run file, and
+counts and per-shot bits (their order too) match the run file. Prints when the first and the last batch were created
+and finished on the server, for the timeline against the plan's commit.
 """
 
 import asyncio
@@ -31,7 +31,8 @@ res = fetch_qi_batches(batches, exp.circuits, expected=expected, backend_type_id
 names = [qc.name for qc in exp.circuits]
 print("circuit names match the run file:", names == d["meta"]["settings"])
 print("circuits built", len(names), "| in the run file", len(d["counts"]), "| batches", len(batches), "| found on QI",
-      len(res.found), "| files rejected (differ from the code's)", res.rejected_files, "| pending", res.pending)
+      len(res.found), "| files rejected (differ from the code's)", res.rejected_files, "| pending", res.pending,
+      "| circuits in the batches this experiment does not have", len(res.foreign))
 same_counts = same_shots = 0
 for qc, i in zip(exp.circuits, range(len(names)), strict=True):
     r = res.found.get(qc.name)
