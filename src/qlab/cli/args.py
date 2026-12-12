@@ -133,6 +133,11 @@ def parser() -> argparse.ArgumentParser:
                         "preparation, A's window Pauli flipped (A waits for M's measurement in |1>): how B's error "
                         "depends on A's state (docs/kalai/run-7c.md)")
     f.add_argument("--probe-rounds", help="--probe: the k of the probes, e.g. 4")
+    f.add_argument("--factorial", type=int, default=0, metavar="N",
+                   help="run 8 (docs/kalai/run-8.md), needs --phase-robust-bell and --preps 0+,0-: N untwirled copies "
+                        f"per k and preparation (>= {F.COPIES_MIN}) of four families: with or without CX(A,M), "
+                        "CX(M,B), and with M measured or A, M, B waiting as long; lam of the full round split into idle, "
+                        "measurement, gates and together")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),
