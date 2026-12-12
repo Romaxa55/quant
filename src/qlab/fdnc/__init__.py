@@ -139,6 +139,7 @@ from qlab.fdnc.readout import (
     BASE_LABELS,
     CONTRASTS,
     _analyze_readout,
+    _between_lines,
     _verdict_readout,
 )
 from qlab.fdnc.schemas import (

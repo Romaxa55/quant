@@ -35,10 +35,13 @@ def cmd_experiment(args) -> int:
         return 2
     if getattr(args, "from_run", None) and (getattr(args, "twirl_window_a", "IXYZ") != "IXYZ"
                                             or getattr(args, "probe", None) is not None
-                                            or getattr(args, "probe_rounds", None)
-                                            or getattr(args, "reading", 0) or getattr(args, "reading_qubits", "")):
-        print("error: --twirl-window-a, --probe, --probe-rounds, --reading and --reading-qubits choose the circuits of "
-              "a new run; a saved run is analysed with the circuits it has", file=sys.stderr)
+                                            or getattr(args, "probe_rounds", None)):
+        print("error: --twirl-window-a, --probe and --probe-rounds choose the circuits of a new run; a saved run is "
+              "analysed with the circuits it has", file=sys.stderr)
+        return 2
+    if getattr(args, "from_run", None) and (getattr(args, "reading", 0) or getattr(args, "reading_qubits", "")):
+        print("error: --reading and --reading-qubits choose the circuits of a new run; a saved run is analysed with "
+              "the circuits it has", file=sys.stderr)
         return 2
     if getattr(args, "shape", False) and not getattr(args, "from_run", None):
         print("error: --shape re-analyses a saved run: use it with --from-run", file=sys.stderr)

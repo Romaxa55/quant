@@ -143,6 +143,8 @@ def test_independent_noise_gives_no_lam():
         assert abs(lam) < 4 * se + 0.002, (v, lam, se)
     assert res.metrics["run"] == "readout"
     assert res.metrics["verdict"].startswith("NOT REPLICATED"), res.metrics["verdict"]
+    assert set(res.metrics["between"]) == {"pulse", f"q{Q}"}
+    assert all(b["reading"].startswith("the rule is not applied") for b in res.metrics["between"].values())
     rec = res.metrics["record"]
     assert set(rec) == {"rx-hm", "rx-zm", f"rx-zq{Q}"}
     assert rec["rx-hm"]["memory_kmax"] and not rec["rx-zm"]["memory_kmax"] and not rec[f"rx-zq{Q}"]["memory_kmax"]
@@ -195,6 +197,27 @@ def test_verdict_branches():
     assert F._verdict_readout({"readout": small, "pulse": {**ok, "sigma": -4.0}}, []) == (
         "NOT REPLICATED: 'readout' is +0.1 sigma (needs >= 3); no other difference reaches 3 sigma; below zero at 3 "
         "sigma: pulse")
+
+
+@pytest.mark.parametrize("spread, sigma, verdict, reading", [
+    (0.0002, 6.0, "REPLICATED: x", "not separated from a common cause through M's state"),
+    (0.0, 6.0, "REPLICATED: x", "stays at least 3 sigma without the spread between copies"),
+    (0.0002, 2.0, "REPLICATED: x", "the rule is not applied: the verdict does not name it"),
+    (0.0, 6.0, "NO VERDICT: x", "the rule is not applied: the verdict does not name it"),
+])
+def test_spread_between_copies_rule(spread, sigma, verdict, reading):
+    """A common cause through M's state lives in the spread between copies of the families with M's pattern: pulse
+    (and q<Q>) less the difference of that spread, and the rule on it."""
+    parts = {"pulse": {"value": 0.0003, "se": 0.00005, "dof": 100, "sigma": sigma}, "q7": {"withheld": ["x"]}}
+    metrics = {"verdict": verdict, "flags": [], "rx-zm": {"drift": {"slope": spread, "slope_se": 0.00001}},
+               "rx-idle": {"drift": {"slope": 0.0, "slope_se": 0.00001}}}
+    lines: list[str] = []
+    F._between_lines(parts, metrics, ["rx-zq7"], lines)
+    got = metrics["between"]
+    assert got["pulse"]["reading"] == reading
+    assert abs(got["pulse"]["value"] - (0.0003 - spread)) < 1e-12
+    assert got["q7"]["reading"].startswith("not computed")
+    assert len(lines) == 2
 
 
 def test_analysis_rejects_incomplete_runs():

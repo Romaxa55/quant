@@ -16,7 +16,7 @@ from qlab.fdnc.data import _prep_key
 from qlab.fdnc.factorial import PART_SIGMA, _alone_lines, _family_lines, _part_lines, _record_lines, _spam_lines
 from qlab.fdnc.fmt import _sigma
 from qlab.fdnc.schemas import READOUT_BASE, Setting
-from qlab.fdnc.twirl import Mixture, _family
+from qlab.fdnc.twirl import Mixture, _family, _t_sig
 from qlab.fdnc.witness import Result, _zx
 
 BASE_LABELS = {"rx-idle": "A, M, B wait", "rx-hm": "M read in X", "rx-zm": "M read in Z"}
@@ -69,6 +69,40 @@ def _verdict_readout(parts: dict[str, dict], flags: list[str]) -> str:
     if held:
         tail += f"; withheld or without a finite sigma: {', '.join(held)}"
     return head + tail
+
+
+def _between_lines(parts: dict[str, dict], metrics: dict, qfams: Sequence[str], lines: list[str]) -> None:
+    """Secondary, with a rule (docs/kalai/run-9.md): pulse, q<Q> less the difference of the two families' spread
+    between copies. Where M's state follows the copy's pattern, a common cause through it (A flips more in one state of
+    M, B's phase follows M's state) lives in the spread between copies (Mixture.between, its slope printed with each
+    family), and it need not be the same while M is read as while it waits. Error: the difference's and the two slopes'
+    added as independent (the slope's own is small); dof: the difference's. Rule: where the verdict names the
+    difference and it is under PART_SIGMA less the spread, it is not separated from that common cause."""
+    out: dict = {}
+    named_ok = not metrics.get("flags") and not metrics.get("verdict", "").startswith("NO VERDICT")
+    for key, fam in (("pulse", "rx-zm"), *((f"q{Setting(v, 2, instance=0).readout_qubit}", v) for v in qfams)):
+        p = parts.get(key, {})
+        if "value" not in p:
+            out[key] = {"reading": "not computed: the difference is withheld"}
+            lines.append(f"  {key:11s} {out[key]['reading']}")
+            continue
+        d1, d0 = metrics[fam]["drift"], metrics["rx-idle"]["drift"]
+        value = p["value"] - (d1["slope"] - d0["slope"])
+        se = math.sqrt(p["se"] ** 2 + d1["slope_se"] ** 2 + d0["slope_se"] ** 2)
+        sig = _t_sig(value, se, p["dof"])
+        named = named_ok and math.isfinite(p["sigma"]) and p["sigma"] >= PART_SIGMA
+        if not named:
+            reading = "the rule is not applied: the verdict does not name it"
+        elif math.isfinite(sig) and sig >= PART_SIGMA:
+            reading = f"stays at least {PART_SIGMA:g} sigma without the spread between copies"
+        else:
+            reading = "not separated from a common cause through M's state"
+        out[key] = {"value": value, "se": se, "dof": p["dof"], "sigma": sig, "spread": d1["slope"],
+                    "spread_idle": d0["slope"], "reading": reading}
+        lines.append(f"  {key:11s} less the spread between copies {value:+.5f} +- {se:.5f} (1 sigma), "
+                     f"{_sigma(sig, '+')} sigma ({p['dof']:.0f} dof); spread {d1['slope']:+.6f} against "
+                     f"{d0['slope']:+.6f} waiting -> {reading}")
+    metrics["between"] = out
 
 
 def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: int, lines: list[str],
@@ -183,6 +217,11 @@ def _analyze_readout(settings: Sequence[Setting], bits: Sequence[np.ndarray], tr
     metrics["parts"] = parts
     lines.append(_verdict_readout(parts, flags))
     metrics["verdict"] = lines[-1]
+    metrics.update(flags=flags)
+
+    lines.append("Secondary: differences of families whose M follows the copy's pattern, less the difference of their "
+                 "spread between copies (a common cause through M's state lives there; k >= 2):")
+    _between_lines(parts, metrics, qfams, lines)
 
     lines.append("Secondary: lam given a linear model of the read qubit's record (z_A and x_B regressed, per circuit, on "
                  "its outcomes and products of consecutive outcomes; B's echo is fixed, not in the model):")
