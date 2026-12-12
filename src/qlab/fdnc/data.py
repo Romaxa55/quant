@@ -59,8 +59,9 @@ def setting_from_name(name: str) -> Setting:
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
     m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only|twirled|probe|fx-gate-mid|fx-gate|fx-mid"
-                     r"|fx-idle)-k(\d+)-([01])([+-])(?:-t(\d+))?(-iz)?", name)
-    if not m or (m[1] in ("twirled", "probe", *FACTORIAL) and m[5] is None):  # always one of its instances
+                     r"|fx-idle|rx-idle|rx-hm|rx-zm|rx-zq\d+)-k(\d+)-([01])([+-])(?:-t(\d+))?(-iz)?", name)
+    if not m or ((m[1] in ("twirled", "probe", *FACTORIAL) or m[1].startswith("rx-"))
+                 and m[5] is None):  # always one of its instances
         raise ValueError(f"not an fdnc circuit name: {name!r}")
     if m[6] and m[1] != "twirled":
         raise ValueError(f"not an fdnc circuit name: {name!r} (-iz belongs to twirled circuits only)")
@@ -87,5 +88,6 @@ def load_run(path) -> tuple[list[Setting], list[np.ndarray], tuple[int, int, int
 def select_rounds(settings: Sequence[Setting], bits: Sequence[np.ndarray], rounds: Iterable[int]):
     """Keep the witness settings with the given k (plus spam and bell); for runs where long k decayed."""
     keep = set(rounds)
-    pairs = [(s, b) for s, b in zip(settings, bits, strict=True) if s.variant not in (*WITNESSES, *FACTORIAL) or s.rounds in keep]
+    pairs = [(s, b) for s, b in zip(settings, bits, strict=True)
+             if not (s.variant in (*WITNESSES, *FACTORIAL) or s.readout) or s.rounds in keep]
     return [s for s, _ in pairs], [b for _, b in pairs]

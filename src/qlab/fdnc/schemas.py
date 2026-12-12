@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import random
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -18,6 +19,7 @@ MEASURE = {"Z": "mz", "X": "mx", "Y": "my"}
 #           ("wait", cycles, *qubits) the qubits idle that many cycles of 20 ns (run 8: A, M and B all wait, as in
 #           the calibration of wait(40) against a measurement, docs/whisper/step-5-pause.md)
 #           ("mz", q, bit) ("mx", q, bit) ("my", q, bit) final Z / X / Y measurement ("barrier", *qs)
+#           ("midz", q, bit) mid-circuit Z measurement, no H (run 9: the qubit stays in the state it is read in)
 #           ("joint", a, b) conjectured joint depolarizing part: simulation only, no-op on hardware
 #           ("pauli", q, "X" | "Y" | "Z") a twirl Pauli
 Op = tuple
@@ -32,6 +34,13 @@ WINDOWS_A = ("IXYZ", "IZ")  # A's Paulis in M's measurement window: the full twi
 FACTORIAL = ("fx-gate-mid", "fx-mid", "fx-gate", "fx-idle")
 MEAS_CYCLES = 40  # 800 ns: as long as a mid-circuit measurement on Tuna-9 (docs/tuna9-notes.md, step 5 of whisper)
 GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A,M) and CX(M,B); an estimate)
+
+# Run 9 (docs/kalai/run-9.md): run 8's rounds without the CX, even k only (B's fixed echo then leaves B no unrefocused
+# window: a phase B gathers in each window, the same in every window, cancels), and the window between barriers varied. rx-idle is fx-idle and rx-hm is fx-mid, op for op; rx-zm reads M in Z, without
+# the H, with M's state by the copy's pattern; rx-zq<Q> reads another qubit Q in Z (Q stays in |0>) while A, M and B
+# wait, M's state by the pattern.
+READOUT_BASE = ("rx-idle", "rx-hm", "rx-zm")
+READOUT_Q = "rx-zq"  # + the number of the qubit read
 
 
 @dataclass(frozen=True)
@@ -49,6 +58,9 @@ class Setting:
     def __post_init__(self):
         if self.window_a not in WINDOWS_A or (self.window_a != "IXYZ" and self.variant != "twirled"):
             raise ValueError(f"window_a {self.window_a!r}: one of {WINDOWS_A}, and other than IXYZ only when twirled")
+        if self.variant.startswith("rx-") and not (self.variant in READOUT_BASE
+                                                   or re.fullmatch(rf"{READOUT_Q}\d+", self.variant)):
+            raise ValueError(f"{self.variant!r}: run 9's families are {READOUT_BASE} and {READOUT_Q}<qubit>")
 
     @property
     def name(self) -> str:
@@ -82,6 +94,16 @@ class Setting:
         return self.variant in FACTORIAL
 
     @property
+    def readout(self) -> bool:
+        """One of run 9's families: run 8's rounds without the CX, the window between barriers varied."""
+        return self.variant.startswith("rx-")
+
+    @property
+    def readout_qubit(self) -> int:
+        """Run 9, rx-zq<Q>: the qubit Q read in Z every round while A, M and B wait; -1 otherwise."""
+        return int(self.variant[len(READOUT_Q):]) if self.variant.startswith(READOUT_Q) else -1
+
+    @property
     def gates(self) -> bool:
         """Run 8: the round has CX(A,M) and CX(M,B)."""
         return self.variant in ("fx-gate-mid", "fx-gate")
@@ -89,7 +111,12 @@ class Setting:
     @property
     def mid_measured(self) -> bool:
         """M is measured every round and the target is B: the mediated witnesses, mid-only, fx-gate-mid, fx-mid."""
-        return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid")
+        return self.mediated or self.variant in ("mid-only", "fx-gate-mid", "fx-mid", "rx-hm")
+
+    @property
+    def mid_record(self) -> bool:
+        """A qubit is read every round, one bit per round before A's and B's (M in X, M in Z, or run 9's Q in Z)."""
+        return self.mid_measured or self.variant == "rx-zm" or self.readout_qubit >= 0
 
     @property
     def m_pattern(self) -> tuple[int, ...]:
@@ -100,8 +127,8 @@ class Setting:
         of independent fair bits per round, as with M measured, not of a sample of them (plan_factorial checks the
         multiple). In fx-gate-mid and fx-mid M's state is the outcome of its last measurement, different in every
         shot."""
-        if self.variant not in ("fx-gate", "fx-idle"):
-            return ()
+        if self.variant not in ("fx-gate", "fx-idle") and not (self.readout and not self.mid_measured):
+            return ()  # run 9: every family but rx-hm (M read in X) takes the patterns, as fx-idle does
         free = self.rounds - 1
         order = list(range(2 ** free))
         random.Random(f"fdnc-fx:k{self.rounds}-{self.sa}{self.sb}").shuffle(order)
@@ -116,13 +143,13 @@ class Setting:
         (fx-gate-mid, fx-gate), and nowhere else; that tie, and the echo's distribution (random with the CX, fixed
         without), go with the CX, into the gates part. Per-copy echo patterns would have to be paired with M's in
         fx-idle, and 32 copies cannot pair them evenly."""
-        if self.variant not in ("fx-mid", "fx-idle"):
+        if self.variant not in ("fx-mid", "fx-idle") and not self.readout:
             return ()
         return tuple(i % 2 for i in range(self.rounds))
 
     @property
     def n_mid(self) -> int:
-        return self.rounds if self.mid_measured else 0
+        return self.rounds if self.mid_record else 0
 
     @property
     def n_clbits(self) -> int:
@@ -250,6 +277,37 @@ def plan_factorial(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[
     return out
 
 
+def plan_readout(rounds: Iterable[int], copies: int, qubits: Iterable[int] = (),
+                 preps: Iterable[Sequence[int]] = ((0, 0), (0, 1)), seed: int | None = 2026) -> list[Setting]:
+    """Run 9 (docs/kalai/run-9.md): `copies` copies per k and preparation of rx-idle, rx-hm, rx-zm and rx-zq<Q> for
+    each Q in `qubits`, as many copies of spam, shuffled together so that drift between circuits hits every family
+    alike. Even k only: B's fixed echo (X in rounds 2, 4, ...) then leaves B no unrefocused window (a phase B gathers in
+    each window, the same in every window, cancels; the waits around the echo and a phase that follows M's state do
+    not). A=|0> only."""
+    rounds = sorted(set(rounds))
+    qubits = list(dict.fromkeys(int(q) for q in qubits))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    if len(preps) < 2 or any(p not in SIGNS for p in preps) or any(sa for sa, _ in preps):
+        raise ValueError(f"need the two A=|0> preparations 0+,0- (or a subset of at least two), got {preps}")
+    if len(rounds) < 2 or min(rounds) < 2 or any(k % 2 for k in rounds):
+        raise ValueError(f"need at least two even round counts >= 2 (B's fixed echo balances B's windows only at even k), "
+                         f"got {rounds}")
+    if copies < COPIES_MIN:
+        raise ValueError(f"need at least {COPIES_MIN} copies per cell: the error comes from their spread")
+    if any(copies % 2 ** (k - 1) for k in rounds):
+        raise ValueError(f"copies ({copies}) must be a multiple of 2^(k-1) for every k in {rounds}: the copies run "
+                         "through every pattern of M's state equally often (Setting.m_pattern)")
+    if any(q < 0 for q in qubits):
+        raise ValueError(f"qubits to read must be >= 0, got {qubits}")
+    families = (*READOUT_BASE, *(f"{READOUT_Q}{q}" for q in qubits))
+    out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
+    out += [Setting(v, k, sa, sb, instance=t) for v in families for k in rounds for sa, sb in preps
+            for t in range(copies)]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
 def _image_through_cx(pc: str, pt: str) -> tuple[str, str]:
     """Paulis (q_c, q_t) with CX (p_c x p_t) = (q_c x q_t) CX up to a phase."""
     bits = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
@@ -289,7 +347,9 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         o.append(("barrier", a, m, b))
         return o + [("mz", a, 0), ("mx", m, 1), ("mx", b, 2)]
 
-    tgt = b if s.mid_measured or s.factorial else m
+    tgt = b if s.mid_measured or s.factorial or s.readout else m
+    q = s.readout_qubit
+    fence = ("barrier", a, m, b) if q < 0 else ("barrier", a, m, b, q)  # run 9: Q's reading inside the fences
     if s.variant.startswith("bell"):
         o.append(("h", a))
     else:
@@ -298,21 +358,28 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
         if s.sb:
             o.append(("x", tgt))
         o.append(("h", tgt))
-    o.append(("barrier", a, m, b))
+    o.append(fence)
     rng = random.Random(s.twirl_seed) if s.variant in ("twirled", "probe") else None
     window_a = "XY" if s.variant == "probe" else s.window_a  # same draws as "IZ": I -> X, Z -> Y
     mp, ep = s.m_pattern, s.e_pattern
     for i in range(s.rounds):
-        if s.factorial:
+        if s.factorial or s.readout:
             if mp and mp[i] != (mp[i - 1] if i else 0):
                 # fx-gate, fx-idle: M into m_pattern's state for this round, a pulse of its own in both (the barrier
                 # keeps the transpiler from merging it into the CX): M's X pulses go with "M not measured"
-                o += [("x", m), ("barrier", a, m, b)]
+                o += [("x", m), fence]
             o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", GATE_FILL, a, m, b)]
             if ep and ep[i]:
                 o.append(("x", b))  # fx-mid, fx-idle: B's echo, after its wait, about where CZ(M,B) would give it
-            o.append(("barrier", a, m, b))
-            o += [("mid", m, i)] if s.mid_measured else [("wait", MEAS_CYCLES, a, m, b)]
+            o.append(fence)
+            if s.mid_measured:
+                o.append(("mid", m, i))
+            elif s.variant == "rx-zm":
+                o.append(("midz", m, i))  # run 9: M read in Z in the state the pattern gave it
+            elif q >= 0:
+                o.append(("midz", q, i))  # run 9: Q read in Z (it stays in |0>) while A, M and B wait at the fences
+            else:
+                o.append(("wait", MEAS_CYCLES, a, m, b))
             o.append(("joint", a, b))
         elif s.variant == "mid-only":
             o.append(("mid", m, i))  # no CX: M is measured as in mediated-barrier, A and B wait
@@ -338,18 +405,27 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
             o += [("cx", a, m), ("joint", a, m)]
         # Barriers keep the transpiler from deleting gates that are logically idle on these inputs
         # (e.g. a CZ right before Z measurements): we want their physical noise, not their logic.
-        o.append(("barrier", a, m, b))
+        o.append(fence)
     n = s.n_mid
     if s.basis:
         return o + [(MEASURE[s.basis[0]], a, n), (MEASURE[s.basis[1]], tgt, n + 1)]
     return o + [("mz", a, n), ("mx", tgt, n + 1)]
 
 
-def circuit(s: Setting, triple: Sequence[int]):
-    """Qiskit circuit on physical qubits 0..max(triple); one classical register (QI numbers bits per register)."""
+def width(triple: Sequence[int], settings: Iterable[Setting] = ()) -> int:
+    """Qubits of the circuits: 0..max of the triple and of any qubit run 9 reads."""
+    return max([*triple, *(s.readout_qubit for s in settings)]) + 1
+
+
+def circuit(s: Setting, triple: Sequence[int], n_qubits: int | None = None):
+    """Qiskit circuit on physical qubits 0..n_qubits - 1 (default: 0..max(triple) and s's read qubit); one classical
+    register (QI numbers bits per register)."""
     from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
 
-    qc = QuantumCircuit(QuantumRegister(max(triple) + 1, "q"), ClassicalRegister(s.n_clbits, "c"), name=s.name)
+    n = width(triple, [s]) if n_qubits is None else n_qubits
+    if n < width(triple, [s]):
+        raise ValueError(f"{s.name}: needs {width(triple, [s])} qubits, got {n}")
+    qc = QuantumCircuit(QuantumRegister(n, "q"), ClassicalRegister(s.n_clbits, "c"), name=s.name)
     for op in build_ops(s, triple):
         kind, args = op[0], op[1:]
         if kind == "x":
@@ -365,7 +441,7 @@ def circuit(s: Setting, triple: Sequence[int]):
             qc.sdg(args[0])
             qc.h(args[0])
             qc.measure(args[0], args[1])
-        elif kind == "mz":
+        elif kind in ("mz", "midz"):
             qc.measure(args[0], args[1])
         elif kind == "barrier":
             qc.barrier(*args)
@@ -379,6 +455,8 @@ def circuit(s: Setting, triple: Sequence[int]):
     return qc
 
 
-def transpile_options(triple: Sequence[int]) -> dict:
-    """Pin A, M, B to the requested physical qubits; fail instead of routing through other qubits."""
-    return {"optimization_level": 1, "initial_layout": list(range(max(triple) + 1)), "routing_method": "none"}
+def transpile_options(triple: Sequence[int], n_qubits: int | None = None) -> dict:
+    """Pin A, M, B (and any qubit run 9 reads) to the requested physical qubits; fail instead of routing through
+    other qubits. n_qubits: the circuits' width (default max(triple) + 1)."""
+    n = max(triple) + 1 if n_qubits is None else n_qubits
+    return {"optimization_level": 1, "initial_layout": list(range(n)), "routing_method": "none"}

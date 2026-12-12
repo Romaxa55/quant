@@ -172,7 +172,7 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
          mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16,
          twirl_window_a: str = "IXYZ", probe: int = 0, probe_rounds: tuple[int, ...] = (),
-         factorial: int = 0) -> Experiment:
+         factorial: int = 0, reading: int = 0, reading_qubits: tuple[int, ...] = ()) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
@@ -184,10 +184,19 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     Pauli flipped (A waits for M's measurement in |1 - sa>): B's error as a function of A's state (docs/kalai/run-7c.md).
     factorial: run 8 (docs/kalai/run-8.md), that many copies per k and preparation of each of four families (with or
     without the CX, M measured or A, M, B waiting as long), A=|0> only.
+    reading, reading_qubits: run 9 (docs/kalai/run-9.md), that many copies per k and preparation of run 8's rounds
+    without the CX with the window between the barriers varied (A, M, B wait; M read in X; M read in Z; each qubit of
+    reading_qubits read in Z), A=|0> only, even k only, no Bell circuits (there is no CX).
     """
     triple = F.check_triple(triple)
-    if sum((mid_barrier, mid_only, twirl > 0, factorial > 0)) > 1:
-        raise ValueError("--mid-barrier, --mid-only, --twirl and --factorial are different runs: pick one")
+    if sum((mid_barrier, mid_only, twirl > 0, factorial > 0, reading > 0)) > 1:
+        raise ValueError("--mid-barrier, --mid-only, --twirl, --factorial and --reading are different runs: pick one")
+    if reading_qubits and not reading:
+        raise ValueError("--reading-qubits goes with --reading")
+    if reading and phase_bell:
+        raise ValueError("--reading has no CX and no Bell circuits: drop --phase-robust-bell")
+    if any(q in triple for q in reading_qubits):
+        raise ValueError(f"--reading-qubits {list(reading_qubits)}: the qubits read must not be A, M or B {triple}")
     for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only"), (twirl > 0, "--twirl"),
                      (factorial > 0, "--factorial")):
         if on and not phase_bell:
@@ -199,7 +208,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         raise ValueError("--twirl-window-a goes with --twirl")
     if (probe or probe_rounds) and not twirl:
         raise ValueError("--probe goes with --twirl")
-    settings = (F.plan_factorial(rounds, factorial, preps=preps) if factorial
+    settings = (F.plan_readout(rounds, reading, reading_qubits, preps=preps) if reading
+                else F.plan_factorial(rounds, factorial, preps=preps) if factorial
                 else F.plan_twirl(rounds, twirl, copies, preps=preps, window_a=twirl_window_a, probe=probe,
                                   probe_rounds=probe_rounds) if twirl
                 else F.plan(rounds, variants=variants, preps=preps, phase_bell=phase_bell))
@@ -234,7 +244,20 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         extra["factorial"] = {"copies": factorial, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
                               "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                               "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
-    title = ("where the joint part comes from: CX and M's measurement, each on or off" if factorial
+    if reading:
+        fams = ", ".join(dict.fromkeys(s.variant for s in sorted(settings, key=lambda s: s.name) if s.readout))
+        extra["witness"] = (f"run 9: {reading} untwirled copies per k and preparation of {fams} (no CX; in the window "
+                            f"between the barriers A, M, B wait {F.MEAS_CYCLES} cycles, or M is read in X, or M is read "
+                            "in Z, or another qubit, left in |0>, is read in Z; M's state by a pattern per copy where "
+                            "it is not read in X; a fixed echo of B in rounds 2, 4, 6); spam copies; no Bell circuits, "
+                            "no direct gate")
+        extra["reading"] = {"copies": reading, "qubits": list(dict.fromkeys(reading_qubits)),
+                            "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
+                            "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
+                            "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
+    title = ("what in reading a qubit gives A and B joint flips: M read in X or Z, another qubit read, or waiting"
+             if reading
+             else "where the joint part comes from: CX and M's measurement, each on or off" if factorial
              else "mediated CNOT with and without a barrier before M's measurement" if mid_barrier
              else "mediated CNOT with a barrier vs the same rounds with no CX" if mid_only
              else "Pauli-twirled mediated CNOT vs identical untwirled copies" if twirl
@@ -246,10 +269,11 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
                       res.metrics)
 
     a, m, b = triple
+    n_qubits = F.width(triple, settings)  # one width for every circuit: one layout pins them all
     return Experiment(
-        f"fdnc_{a}-{m}-{b}", [F.circuit(s, triple) for s in settings], analyze, shots=32768, memory=True,
+        f"fdnc_{a}-{m}-{b}", [F.circuit(s, triple, n_qubits) for s in settings], analyze, shots=32768, memory=True,
         tags=[f"triple={a}-{m}-{b}", "rounds=" + ",".join(map(str, sorted(set(rounds))))],
-        transpile=F.transpile_options(triple), save_shots=True,
+        transpile=F.transpile_options(triple, n_qubits), save_shots=True,
         meta={"triple": [a, m, b], "settings": [s.name for s in settings], "window": window, **extra,
               "shots_format": "per circuit: packbits of a shots x clbits bool matrix, column i = classical bit i"},
     )

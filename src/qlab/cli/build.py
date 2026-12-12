@@ -76,7 +76,8 @@ def _build(args) -> X.Experiment:
             return X.fdnc(_ints(args.triple, 3), _ints(args.rounds), _window(args), _preps(args),
                           args.phase_robust_bell, args.mid_barrier, args.mid_only, args.twirl or 0,
                           16 if args.copies is None else args.copies, args.twirl_window_a, args.probe or 0,
-                          tuple(_ints(args.probe_rounds)) if args.probe_rounds else (), args.factorial or 0)
+                          tuple(_ints(args.probe_rounds)) if args.probe_rounds else (), args.factorial or 0,
+                          args.reading or 0, tuple(_ints(args.reading_qubits)) if args.reading_qubits else ())
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 

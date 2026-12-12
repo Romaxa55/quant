@@ -278,17 +278,21 @@ def _record_memory(mms: Sequence[np.ndarray]) -> dict[str, tuple[float, float]]:
 
 
 def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], variant: str, ks: Sequence[int],
-                  weight_se: dict[int, float], lines: list[str], metrics: dict) -> None:
-    """Secondary (docs/kalai/run-8.md): lam with and without what the linear model of M's record predicts, the
-    record's memory and the shots where M looks stuck. weight_se: the family's shot-noise errors (fixed weights)."""
-    label = LABELS[variant]
+                  weight_se: dict[int, float], lines: list[str], metrics: dict, label: str | None = None,
+                  echo: bool | None = None, who: str = "M", memory: bool = True, stuck: bool = True) -> None:
+    """Secondary (docs/kalai/run-8.md): lam with and without what the linear model of the record predicts, the
+    record's memory and the shots where the read qubit looks stuck. weight_se: the family's shot-noise errors (fixed
+    weights). label, echo: run 8's (LABELS; B's echo count where the CX ties it to M) unless given; who: the qubit read
+    (run 9: M or another qubit); memory, stuck: print those lines (they need a record that is random in every round)."""
+    label = LABELS[variant] if label is None else label
+    echo = variant == IDENTICAL if echo is None else echo
     by_cell: dict[tuple[int, int, int], dict[int, tuple[float, float]]] = {}
     mms: dict[int, list[np.ndarray]] = {k: [] for k in ks}
     for s, arr in zip(settings, bits, strict=True):
         if s.variant != variant:
             continue
         z, x = _zx(s, arr, "B")
-        by_cell.setdefault((s.rounds, s.sa, s.sb), {})[s.instance] = _given_record(z, x, arr[:, :s.n_mid], variant == IDENTICAL)
+        by_cell.setdefault((s.rounds, s.sa, s.sb), {})[s.instance] = _given_record(z, x, arr[:, :s.n_mid], echo)
         mms[s.rounds].append(arr[:, :s.n_mid])
     series = {name: ({}, {}) for name in ("raw", "given", "diff", "test")}  # name -> (y_k, se_k)
     sizes = {}
@@ -319,18 +323,18 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
         reading = f"given the record more than {share} of lam is left: the model of the record predicts less than half"
     else:
         reading = "not resolved"
-    lines.append(f"  {label}: per-circuit lam {raw.slope:+.5f} +- {raw.slope_se:.5f}, given the model of M's record "
+    lines.append(f"  {label}: per-circuit lam {raw.slope:+.5f} +- {raw.slope_se:.5f}, given the model of {who}'s record "
                  f"{given.slope:+.5f} +- {given.slope_se:.5f} (1 sigma); given minus raw {dfit.slope:+.5f}, 95% "
                  f"[{lo}, {hi}] ({dofs['diff']:.0f} dof); given - {1 - CARRIED_SHARE:g} raw {test.slope:+.5f}, 95% "
                  f"[{tlo}, {thi}] -> {reading}")
     kmax = max(ks)
-    mem = _record_memory(mms[kmax]) if mms[kmax] else {}
+    mem = _record_memory(mms[kmax]) if mms[kmax] and memory else {}
     if mem:
-        lines.append(f"      M's record at k={kmax}: P(1|1)-P(1|0) and P(1|11)-P(1|01) = "
+        lines.append(f"      {who}'s record at k={kmax}: P(1|1)-P(1|0) and P(1|11)-P(1|01) = "
                      + "  ".join(f"{name} {v:+.4f} +- {e:.4f}" for name, (v, e) in mem.items())
                      + " (1 sigma, spread of circuits; 0 under any Pauli noise)")
     split = np.array([_stuck_split(*_zx(s, arr, "B"), arr[:, :s.n_mid]) for s, arr in zip(settings, bits, strict=True)
-                      if s.variant == variant and s.rounds == kmax])
+                      if stuck and s.variant == variant and s.rounds == kmax])
     good = np.isfinite(split).all(axis=1) if len(split) else np.zeros(0, bool)
     stuck = {}
     if good.sum() >= 2:
@@ -339,7 +343,7 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
         stuck = {"run": stuck_run(kmax), "share": float(sp[:, 0].mean()), "share_iid": float(sp[:, 1].mean()),
                  "cov_stuck": float(sp[:, 2].mean()), "cov_rest": float(sp[:, 3].mean()), "diff": float(d.mean()),
                  "diff_se": float(d.std(ddof=1) / math.sqrt(len(d)))}
-        lines.append(f"      k={kmax}, shots with a run of >= {stuck['run']} ones in M's record: {stuck['share']:.4f} "
+        lines.append(f"      k={kmax}, shots with a run of >= {stuck['run']} ones in {who}'s record: {stuck['share']:.4f} "
                      f"(independent outcomes {stuck['share_iid']:.4f}); cov/<zx> there {stuck['cov_stuck']:+.4f}, "
                      f"in the rest {stuck['cov_rest']:+.4f}, difference {stuck['diff']:+.4f} +- {stuck['diff_se']:.4f}"
                      " (1 sigma, spread of circuits)")
@@ -349,6 +353,107 @@ def _record_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], varia
         "upper95": float(hi), "outcome": outcome, "test": test.slope, "test_se": test.slope_se,
         "test_lower95": float(tlo), "test_upper95": float(thi), "reading": reading, "y_raw": series["raw"][0],
         "y_given": series["given"][0], "memory_kmax": mem, "stuck": stuck}
+
+
+def _spam_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], window: int, lines: list[str],
+                flags: list[str]) -> None:
+    """The no-gate diagnostic of a run of copies (runs 8, 9)."""
+    spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]
+    spam_stats = {t: _stats([_zx(s, arr, t) for s, arr in spam], window) for t in ("M", "B")}
+    lines.append(f"No-gate diagnostic: Z_A flipped in {spam_stats['B'].flip_a:.2%}, X_M in "
+                 f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
+    if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
+        flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
+
+
+def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: str, label: str, ks: Sequence[int],
+                  preps: Sequence[tuple[int, int]], window: int, spam_by: dict, same_circuit: bool, drift_flag: bool,
+                  lines: list[str], metrics: dict, flags: list[str], blocked: dict[str, list[str]],
+                  notes: dict[str, list[str]]) -> Mixture | None:
+    """One family of a run of copies (runs 8, 9): the mixture of its copies, its checks and its lines. same_circuit:
+    its copies are one circuit (their spread is drift); drift_flag: drift between them blocks every reading."""
+    by, raw = _family(settings, bits, v, window)
+    try:
+        cur = _mixture_curve({**by, **spam_by}, preps, [0, *ks], label, COPIES_MIN)
+    except ValueError as exc:
+        blocked[v].append(f"no usable fit: {exc}")
+        lines.append(f"{label} ({v}): no usable fit: {exc}")
+        return None
+    per, dropped, homog_p = _homogeneity(by, preps, ks, label, COPIES_MIN)
+    lag, lag_se = _lag(raw, window)
+    pos = [k for k in ks if k >= 1]
+    d = _fit_fixed(pos, cur.between, cur.between_se, cur.shot_se)
+    dsig = _t_sig(d.slope, d.slope_se, _slope_dof(pos, cur.between_se, cur.shot_se, cur.instances))
+    lines.append(f"{label} ({v}): lam = {cur.lam:+.5f} +- {t_quantile(0.025, cur.dof) * cur.lam_se:.5f} (95%, "
+                 f"{cur.dof:.0f} dof)   fit chi2/dof = {cur.fit.chi2:.1f}/{cur.fit.dof}   ["
+                 + "  ".join(f"k={k}: {cur.y[k]:+.4f}" for k in sorted(cur.y)) + "]")
+    lines.append(f"    copies per preparation: {min(n for k, n in cur.instances.items() if k)} at k >= 1; <z x>: "
+                 + "  ".join(f"k={k}: {cur.zx[k]:.3f}" for k in sorted(cur.zx)))
+    lines.append("    per preparation " + "  ".join(f"{key}: {val:+.5f}" for key, (val, _) in per.items())
+                 + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f}"
+                 f"   {'drift' if same_circuit else 'spread of the copies (they differ by pattern)'} between "
+                 f"circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
+    if dropped:
+        lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
+    if cur.fit.dof > 0 and cur.fit.p < P_FLAG:
+        notes[v].append(f"lam does not grow linearly with k (fit p = {cur.fit.p:.2g})")
+    if not math.isnan(homog_p) and homog_p < P_FLAG:
+        notes[v].append(f"lam differs between preparations (p = {homog_p:.2g})")
+    if lag_se > 0 and abs(lag) > LAG_SIGMA * lag_se:
+        blocked[v].append(f"outcomes correlate across consecutive shots ({_sigma(lag / lag_se, '+')} sigma): "
+                          "bursts or drift faster than the window")
+    if drift_flag:  # identical copies: their means differ only by drift (and shot noise)
+        if not math.isfinite(dsig):
+            flags.append(f"drift between circuits could not be computed ({label}, identical copies)")
+        elif abs(dsig) > 3 and abs(d.slope) > DRIFT_RELEVANT * cur.lam_se:
+            flags.append(f"identical copies ({label}) drift together between circuits "
+                         f"({_sigma(dsig, '+')} sigma, {d.slope:+.5f} per round, more than {DRIFT_RELEVANT} of "
+                         "their lam's error): the order is shuffled, so such drift enters every family")
+    if not (math.isfinite(cur.lam) and math.isfinite(cur.lam_se) and cur.lam_se > 0):
+        blocked[v].append("lam or its error is not a number, or the error is 0")
+    metrics[v] = {"lam": cur.lam, "lam_se": cur.lam_se, "lam_dof": cur.dof, "fit": asdict(cur.fit),
+                  "fit_p": cur.fit.p, "y": cur.y, "y_se": cur.se, "zx": cur.zx, "between": cur.between,
+                  "between_se": cur.between_se, "instances": cur.instances, "per_preparation": per,
+                  "homogeneity_p": homog_p, "lag_cov": lag, "lag_cov_se": lag_se,
+                  "drift": {"slope": d.slope, "slope_se": d.slope_se, "sigma": dsig},
+                  "blocked": blocked[v], "notes": notes[v]}
+    return cur
+
+
+def _alone_lines(families: Sequence[str], labels: dict[str, str], curves: dict[str, Mixture],
+                 blocked: dict[str, list[str]], notes: dict[str, list[str]], lines: list[str], metrics: dict) -> None:
+    lines.append("Each family alone:")
+    for v in families:
+        if v not in curves:
+            continue
+        sig, hi, text = _reading(curves[v])
+        metrics[v].update(sigma=sig, upper95=hi)
+        lines.append(f"  {labels[v]:18s}: {text}")
+        lines += [f"      blocked: {f}" for f in blocked[v]] + [f"      note (blocks nothing): {f}" for f in notes[v]]
+
+
+def _part_lines(defs: Sequence[tuple[str, str, dict[str, int]]], labels: dict[str, str], curves: dict[str, Mixture],
+                flags: list[str], blocked: dict[str, list[str]], lines: list[str]) -> dict[str, dict]:
+    """Each (key, words, {family: coefficient}) of defs: that combination of the families' lam, its error (families
+    independent), Satterthwaite dof, 95% bounds and the outcome on them; withheld where a family is blocked."""
+    parts: dict[str, dict] = {}
+    for key, text, coef in defs:
+        bad = [f"{labels[v]}: {f}" for v in coef for f in blocked[v]] + [f"{labels[v]}: no fit" for v in coef
+                                                                         if v not in curves and not blocked[v]]
+        if flags or bad:
+            lines.append(f"  {key:11s} withheld: " + "; ".join(flags + bad))
+            parts[key] = {"withheld": flags + bad}
+            continue
+        value = sum(c * curves[v].lam for v, c in coef.items())
+        se = math.sqrt(sum((c * curves[v].lam_se) ** 2 for v, c in coef.items()))
+        nu = satterthwaite(((c * curves[v].lam_se) ** 2, curves[v].dof) for v, c in coef.items())
+        lo, hi, outcome = _bounds(value, se, nu)
+        sig = _t_sig(value, se, nu)
+        parts[key] = {"value": value, "se": se, "dof": nu, "lower95": float(lo), "upper95": float(hi),
+                      "outcome": outcome, "sigma": sig}
+        lines.append(f"  {key:11s} {value:+.5f}, 95% [{lo}, {hi}] ({nu:.0f} dof), {_sigma(sig, '+')} sigma: "
+                     f"{outcome}   ({text})")
+    return parts
 
 
 def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Sequence[int],
@@ -386,91 +491,18 @@ def _analyze_factorial(settings: Sequence[Setting], bits: Sequence[np.ndarray], 
     if ok is None:
         lines.append("Entanglement check: no bellp-mediated circuits in this run (descriptive only in run 8).")
 
-    spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]
-    spam_stats = {t: _stats([_zx(s, arr, t) for s, arr in spam], window) for t in ("M", "B")}
-    lines.append(f"No-gate diagnostic: Z_A flipped in {spam_stats['B'].flip_a:.2%}, X_M in "
-                 f"{spam_stats['M'].flip_t:.2%}, X_B in {spam_stats['B'].flip_t:.2%} of shots.")
-    if spam_stats["B"].z < 0.5 or spam_stats["B"].x < 0.5 or spam_stats["M"].x < 0.5:
-        flags.append("no-gate outcomes barely match the prepared states: check bit order and rotation signs")
-
+    _spam_lines(settings, bits, window, lines, flags)
     spam_by, _ = _family(settings, bits, "spam", window)
     curves: dict[str, Mixture] = {}
     for v in FACTORIAL:
-        label = LABELS[v]
-        by, raw = _family(settings, bits, v, window)
-        try:
-            cur = _mixture_curve({**by, **spam_by}, preps, [0, *ks], label, COPIES_MIN)
-        except ValueError as exc:
-            blocked[v].append(f"no usable fit: {exc}")
-            lines.append(f"{label} ({v}): no usable fit: {exc}")
-            continue
-        curves[v] = cur
-        per, dropped, homog_p = _homogeneity(by, preps, ks, label, COPIES_MIN)
-        lag, lag_se = _lag(raw, window)
-        pos = [k for k in ks if k >= 1]
-        d = _fit_fixed(pos, cur.between, cur.between_se, cur.shot_se)
-        dsig = _t_sig(d.slope, d.slope_se, _slope_dof(pos, cur.between_se, cur.shot_se, cur.instances))
-        lines.append(f"{label} ({v}): lam = {cur.lam:+.5f} +- {t_quantile(0.025, cur.dof) * cur.lam_se:.5f} (95%, "
-                     f"{cur.dof:.0f} dof)   fit chi2/dof = {cur.fit.chi2:.1f}/{cur.fit.dof}   ["
-                     + "  ".join(f"k={k}: {cur.y[k]:+.4f}" for k in sorted(cur.y)) + "]")
-        lines.append(f"    copies per preparation: {min(n for k, n in cur.instances.items() if k)} at k >= 1; <z x>: "
-                     + "  ".join(f"k={k}: {cur.zx[k]:.3f}" for k in sorted(cur.zx)))
-        lines.append("    per preparation " + "  ".join(f"{key}: {val:+.5f}" for key, (val, _) in per.items())
-                     + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f}"
-                     f"   {'drift' if v in SAME_CIRCUIT else 'spread of the copies (they differ by pattern)'} between "
-                     f"circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
-        if dropped:
-            lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
-        if cur.fit.dof > 0 and cur.fit.p < P_FLAG:
-            notes[v].append(f"lam does not grow linearly with k (fit p = {cur.fit.p:.2g})")
-        if not math.isnan(homog_p) and homog_p < P_FLAG:
-            notes[v].append(f"lam differs between preparations (p = {homog_p:.2g})")
-        if lag_se > 0 and abs(lag) > LAG_SIGMA * lag_se:
-            blocked[v].append(f"outcomes correlate across consecutive shots ({_sigma(lag / lag_se, '+')} sigma): "
-                              "bursts or drift faster than the window")
-        if v == IDENTICAL:  # identical copies: their means differ only by drift (and shot noise)
-            if not math.isfinite(dsig):
-                flags.append("drift between circuits could not be computed (CX + M measured, identical copies)")
-            elif abs(dsig) > 3 and abs(d.slope) > DRIFT_RELEVANT * cur.lam_se:
-                flags.append(f"identical copies (CX + M measured) drift together between circuits "
-                             f"({_sigma(dsig, '+')} sigma, {d.slope:+.5f} per round, more than {DRIFT_RELEVANT} of "
-                             "their lam's error): the order is shuffled, so such drift enters every family")
-        if not (math.isfinite(cur.lam) and math.isfinite(cur.lam_se) and cur.lam_se > 0):
-            blocked[v].append("lam or its error is not a number, or the error is 0")
-        metrics[v] = {"lam": cur.lam, "lam_se": cur.lam_se, "lam_dof": cur.dof, "fit": asdict(cur.fit),
-                      "fit_p": cur.fit.p, "y": cur.y, "y_se": cur.se, "zx": cur.zx, "between": cur.between,
-                      "between_se": cur.between_se, "instances": cur.instances, "per_preparation": per,
-                      "homogeneity_p": homog_p, "lag_cov": lag, "lag_cov_se": lag_se,
-                      "drift": {"slope": d.slope, "slope_se": d.slope_se, "sigma": dsig},
-                      "blocked": blocked[v], "notes": notes[v]}
-
-    lines.append("Each family alone:")
-    for v in FACTORIAL:
-        if v not in curves:
-            continue
-        sig, hi, text = _reading(curves[v])
-        metrics[v].update(sigma=sig, upper95=hi)
-        lines.append(f"  {LABELS[v]:18s}: {text}")
-        lines += [f"      blocked: {f}" for f in blocked[v]] + [f"      note (blocks nothing): {f}" for f in notes[v]]
+        cur = _family_lines(settings, bits, v, LABELS[v], ks, preps, window, spam_by, v in SAME_CIRCUIT,
+                            v == IDENTICAL, lines, metrics, flags, blocked, notes)
+        if cur is not None:
+            curves[v] = cur
+    _alone_lines(FACTORIAL, LABELS, curves, blocked, notes, lines, metrics)
 
     lines.append("lam(CX + M measured) = idle + measurement + gates + together (95%, outcome on the printed bounds):")
-    parts: dict[str, dict] = {}
-    for key, text, coef in PARTS:
-        bad = [f"{LABELS[v]}: {f}" for v in coef for f in blocked[v]] + [f"{LABELS[v]}: no fit" for v in coef
-                                                                         if v not in curves and not blocked[v]]
-        if flags or bad:
-            lines.append(f"  {key:11s} withheld: " + "; ".join(flags + bad))
-            parts[key] = {"withheld": flags + bad}
-            continue
-        value = sum(c * curves[v].lam for v, c in coef.items())
-        se = math.sqrt(sum((c * curves[v].lam_se) ** 2 for v, c in coef.items()))
-        nu = satterthwaite(((c * curves[v].lam_se) ** 2, curves[v].dof) for v, c in coef.items())
-        lo, hi, outcome = _bounds(value, se, nu)
-        sig = _t_sig(value, se, nu)
-        parts[key] = {"value": value, "se": se, "dof": nu, "lower95": float(lo), "upper95": float(hi),
-                      "outcome": outcome, "sigma": sig}
-        lines.append(f"  {key:11s} {value:+.5f}, 95% [{lo}, {hi}] ({nu:.0f} dof), {_sigma(sig, '+')} sigma: "
-                     f"{outcome}   ({text})")
+    parts = _part_lines(PARTS, LABELS, curves, flags, blocked, lines)
     metrics["parts"] = parts
     lines.append(_verdict(curves, parts, flags, blocked))
     metrics["verdict"] = lines[-1]
