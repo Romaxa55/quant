@@ -92,6 +92,7 @@ uv run qlab fdnc --from-run runs/20261212-060207-fdnc_4-2-5-qi_Tuna-9.json   # �
 uv run python scripts/fdnc_run8_verify.py    # восьмой прогон: сверка происхождения с сервером QI (нужен вход в QI)
 uv run python scripts/fdnc_run8_explore.py   # восьмой прогон: разведка после данных (ошибка fx-gate, фаза B)
 uv run python scripts/fdnc_run9_check.py     # девятый прогон: проверка схем до запуска и ожидаемая точность (~3 мин)
+uv run python scripts/fdnc_run9_accept.py    # девятый прогон: принимает ли сервер QI схемы с чтением каждый раунд (3 схемы по 64 выстрела, нужен вход в QI)
 uv run python scripts/fdnc_sign_check.py   # теорема о знаке на модели
 uv run qlab fdnc --triple 0,1,4 --rounds 1,2,4,8 --preps 0+,0- --phase-robust-bell --twirl 32 --copies 16 -s 8192 -t qi:Tuna-9   # шестой прогон
 uv run qlab fdnc --stim --triple 0,1,4 --rounds 1,2,4,8 --preps 0+,0- --phase-robust-bell --twirl 32 --copies 16 -s 8192   # он же на модели

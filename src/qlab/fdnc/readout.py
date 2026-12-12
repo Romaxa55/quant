@@ -30,6 +30,7 @@ CONTRASTS = (
 )
 IDENTICAL_READ = "rx-hm"  # identical copies (M's state is no pattern): drift between circuits is checked on them
 SPLIT_MIN = 30  # shots a side needs for its covariance in a split of one circuit's shots
+RUN8_EVEN_K = 0.00018  # run 8's 'measurement' on k = 2, 4, 6 (--use-rounds 2,4,6): what 'readout' repeats
 
 
 def _q_label(v: str) -> str:
@@ -92,7 +93,7 @@ def _between_lines(parts: dict[str, dict], metrics: dict, qfams: Sequence[str], 
         sig = _t_sig(value, se, p["dof"])
         named = named_ok and math.isfinite(p["sigma"]) and p["sigma"] >= PART_SIGMA
         if not named:
-            reading = "the rule is not applied: the verdict does not name it"
+            reading = f"the rule is not applied: the verdict does not name it at >= {PART_SIGMA:g} sigma"
         elif math.isfinite(sig) and sig >= PART_SIGMA:
             reading = f"stays at least {PART_SIGMA:g} sigma without the spread between copies"
         else:
@@ -105,18 +106,39 @@ def _between_lines(parts: dict[str, dict], metrics: dict, qfams: Sequence[str], 
     metrics["between"] = out
 
 
+def _run8_line(parts: dict[str, dict], lines: list[str], metrics: dict) -> None:
+    """Secondary, with a rule (docs/kalai/run-9.md): readout's 95% interval against run 8's 'measurement' on the same
+    k. Excluded from below: this run speaks against run 8's value; contained: the two are not told apart."""
+    r = parts.get("readout", {})
+    if "value" not in r:
+        reading = "not computed: 'readout' is withheld"
+        lines.append(f"  {reading}")
+    else:
+        lo, hi = r["lower95"], r["upper95"]
+        reading = ("below it: this run speaks against run 8's value" if hi < RUN8_EVEN_K
+                   else "above it" if lo > RUN8_EVEN_K else "contains it: the two are not told apart")
+        lines.append(f"  readout 95% [{lo:.5f}, {hi:.5f}] against run 8's 'measurement' on k = 2, 4, 6, "
+                     f"{RUN8_EVEN_K:+.5f}: {reading}")
+    metrics["run8"] = {"value": RUN8_EVEN_K, "reading": reading}
+
+
 def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: int, lines: list[str],
                    metrics: dict) -> None:
     """Secondary, description: in rx-zm M is read in Z in a computational state its pattern gives; its record against
     the pattern at k (readout errors and relaxation between readings), and the covariance in the shots with a reading
     off the pattern against the rest."""
     p10, p01, split = [], [], []
+    first = np.zeros((2, 2))  # by the pattern's bit: [first readings off the pattern, readings with none off before]
     for s, arr in zip(settings, bits, strict=True):
         if s.variant != "rx-zm" or s.rounds != k:
             continue
         mm = arr[:, :s.n_mid].astype(np.int8)
         pat = np.array(s.m_pattern, dtype=np.int8)
         wrong = mm != pat
+        clean = np.cumsum(wrong, axis=1) - wrong == 0  # no reading off the pattern before this one
+        for bit in (0, 1):
+            col = pat == bit
+            first[bit] += ((wrong & clean)[:, col].sum(), clean[:, col].sum())
         if (pat == 0).any():
             p10.append(float(wrong[:, pat == 0].mean()))
         if (pat == 1).any():
@@ -127,9 +149,12 @@ def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: i
             cov = [float(np.cov(z[sel], x[sel])[0, 1]) / (z[sel].mean() * x[sel].mean()) for sel in (off, ~off)]
             split.append((float(off.mean()), *cov))
     out: dict = {"k": k, "read_1_given_0": float(np.mean(p10)) if p10 else math.nan,
-                 "read_0_given_1": float(np.mean(p01)) if p01 else math.nan}
+                 "read_0_given_1": float(np.mean(p01)) if p01 else math.nan,
+                 "first_1_given_0": float(first[0, 0] / first[0, 1]) if first[0, 1] else math.nan,
+                 "first_0_given_1": float(first[1, 0] / first[1, 1]) if first[1, 1] else math.nan}
     text = (f"  M read in Z, k={k}: reads 1 where its pattern gives 0 in {out['read_1_given_0']:.4f}, 0 where it gives "
-            f"1 in {out['read_0_given_1']:.4f} of readings")
+            f"1 in {out['read_0_given_1']:.4f} of readings; the first reading off the pattern in a shot, per reading "
+            f"with none off before it: 1 where 0 {out['first_1_given_0']:.4f}, 0 where 1 {out['first_0_given_1']:.4f}")
     if len(split) >= 2:
         sp = np.array(split)
         d = sp[:, 1] - sp[:, 2]
@@ -219,6 +244,8 @@ def _analyze_readout(settings: Sequence[Setting], bits: Sequence[np.ndarray], tr
     metrics["verdict"] = lines[-1]
     metrics.update(flags=flags)
 
+    lines.append("Secondary: 'readout' against run 8 (description, with the plan's rule):")
+    _run8_line(parts, lines, metrics)
     lines.append("Secondary: differences of families whose M follows the copy's pattern, less the difference of their "
                  "spread between copies (a common cause through M's state lives there; k >= 2):")
     _between_lines(parts, metrics, qfams, lines)

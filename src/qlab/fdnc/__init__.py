@@ -140,6 +140,7 @@ from qlab.fdnc.readout import (
     CONTRASTS,
     _analyze_readout,
     _between_lines,
+    _run8_line,
     _verdict_readout,
 )
 from qlab.fdnc.schemas import (

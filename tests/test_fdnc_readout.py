@@ -73,7 +73,8 @@ def test_round_ops():
     for v, o in ops.items():
         assert not any(op[0] in ("cx", "pauli") for op in o), v
         assert o.count(("x", b)) == 1  # B's echo in round 2
-        assert sum(op == ("wait", F.GATE_FILL, a, m, b) for op in o) == 2
+        fill = ("wait", F.GATE_FILL, a, m, b, Q) if v.startswith("rx-zq") else ("wait", F.GATE_FILL, a, m, b)
+        assert sum(op == fill for op in o) == 2  # Q waits too: its readings are never back to back
         fences = [op for op in o if op[0] == "barrier"]
         assert all(op == (("barrier", a, m, b, Q) if v.startswith("rx-zq") else ("barrier", a, m, b)) for op in fences)
     assert [op for op in ops["rx-idle"] if op[0] == "wait" and op[1] == F.MEAS_CYCLES] == [
@@ -151,6 +152,8 @@ def test_independent_noise_gives_no_lam():
     assert rec["rx-zm"]["stuck"] == {}
     pat = res.metrics["pattern"]
     assert pat["k"] == max(ROUNDS) and 0.02 < pat["read_1_given_0"] < 0.2
+    assert 0 < pat["first_1_given_0"] <= pat["read_1_given_0"] + 0.01 and 0 < pat["first_0_given_1"] < 0.2
+    assert res.metrics["run8"]["reading"]
     p1 = res.metrics["p1"]
     assert all(abs(p - 0.5) < 0.02 for p in p1["rx-hm"])
     assert all(0.03 < p < 0.08 for p in p1[f"rx-zq{Q}"])  # the model's readout flip, 0.05
@@ -202,8 +205,8 @@ def test_verdict_branches():
 @pytest.mark.parametrize("spread, sigma, verdict, reading", [
     (0.0002, 6.0, "REPLICATED: x", "not separated from a common cause through M's state"),
     (0.0, 6.0, "REPLICATED: x", "stays at least 3 sigma without the spread between copies"),
-    (0.0002, 2.0, "REPLICATED: x", "the rule is not applied: the verdict does not name it"),
-    (0.0, 6.0, "NO VERDICT: x", "the rule is not applied: the verdict does not name it"),
+    (0.0002, 2.0, "REPLICATED: x", "the rule is not applied: the verdict does not name it at >= 3 sigma"),
+    (0.0, 6.0, "NO VERDICT: x", "the rule is not applied: the verdict does not name it at >= 3 sigma"),
 ])
 def test_spread_between_copies_rule(spread, sigma, verdict, reading):
     """A common cause through M's state lives in the spread between copies of the families with M's pattern: pulse
@@ -218,6 +221,17 @@ def test_spread_between_copies_rule(spread, sigma, verdict, reading):
     assert abs(got["pulse"]["value"] - (0.0003 - spread)) < 1e-12
     assert got["q7"]["reading"].startswith("not computed")
     assert len(lines) == 2
+
+
+@pytest.mark.parametrize("lo, hi, reading", [
+    (0.00002, 0.00015, "below it"), (0.0001, 0.0003, "contains it"), (0.0002, 0.0004, "above it")])
+def test_run8_line(lo, hi, reading):
+    metrics: dict = {}
+    lines: list[str] = []
+    F._run8_line({"readout": {"value": (lo + hi) / 2, "lower95": lo, "upper95": hi}}, lines, metrics)
+    assert metrics["run8"]["reading"].startswith(reading) and len(lines) == 1
+    F._run8_line({"readout": {"withheld": ["x"]}}, lines, metrics)
+    assert metrics["run8"]["reading"].startswith("not computed")
 
 
 def test_analysis_rejects_incomplete_runs():

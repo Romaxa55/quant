@@ -368,7 +368,10 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
                 # fx-gate, fx-idle: M into m_pattern's state for this round, a pulse of its own in both (the barrier
                 # keeps the transpiler from merging it into the CX): M's X pulses go with "M not measured"
                 o += [("x", m), fence]
-            o += [("cx", a, m), ("cx", m, b)] if s.gates else [("wait", GATE_FILL, a, m, b)]
+            if s.gates:
+                o += [("cx", a, m), ("cx", m, b)]
+            else:  # run 9: Q waits too, so its readings are never back to back (QI rejects those, docs/tuna9-notes.md)
+                o.append(("wait", GATE_FILL, a, m, b) if q < 0 else ("wait", GATE_FILL, a, m, b, q))
             if ep and ep[i]:
                 o.append(("x", b))  # fx-mid, fx-idle: B's echo, after its wait, about where CZ(M,B) would give it
             o.append(fence)

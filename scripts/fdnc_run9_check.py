@@ -8,8 +8,8 @@ uv run python scripts/fdnc_run9_check.py [copies] [shots] [run-8 file] [--precis
    none on B flips Z_A — for every circuit with k <= 4 and the first two copies with k = 6.
 3. The files QI gets (this code's transpile with QI's Tuna-9 target, then cQASM): each stretch between barriers is
    the operator of the code's circuit on A, M, B and Q (in a stretch with measurements: the same qubits measured, the
-   rest the same operator); every wait is there with its length; per circuit k waits of 10 cycles on A, M and B, and
-   k of 40 cycles in rx-idle only; M measured k times in rx-hm and rx-zm, Q in rx-zq<Q>, no other qubit mid-circuit;
+   rest the same operator); every wait is there with its length; per circuit k waits of 10 cycles on A, M and B (and
+   on Q in rx-zq<Q>, so Q's readings are never back to back), and k of 40 cycles in rx-idle only; M measured k times in rx-hm and rx-zm, Q in rx-zq<Q>, no other qubit mid-circuit;
    no CZ; Q in every barrier of rx-zq<Q> and in no barrier of the other families.
 4. Expected precision from run 8: its fx-mid and fx-idle at k = 2, 4, 6 are rx-hm and rx-idle op for op. Their lam, the
    'measurement' difference and its error there; the ratio of the copies' spread to shot noise per k; that error at
@@ -92,6 +92,8 @@ def check_files(rx, n):
         count |= {"CZ": text.count("CZ "), "barriers on Q": sum(text.count(f"barrier q[{p}]") for p in QUBITS)}
         want = {f"wait(40) q[{p}]": k if s.variant == "rx-idle" else 0 for p in TRIPLE}
         want |= {f"wait(10) q[{p}]": k for p in TRIPLE}
+        count |= {f"wait(10) q[{p}]": text.count(f"wait(10) q[{p}]") for p in QUBITS}
+        want |= {f"wait(10) q[{p}]": k if p == q else 0 for p in QUBITS}  # Q waits between its readings
         want |= {f"measure q[{p}]": (k if p == read else 0) + (p in (a, b)) for p in range(9)}
         want |= {"CZ": 0, "barriers on Q": text.count(f"barrier q[{a}]") if q >= 0 else 0}
         bad_file += count != want
