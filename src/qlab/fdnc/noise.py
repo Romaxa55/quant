@@ -48,14 +48,14 @@ def to_stim(ops: Sequence[Op], noise: Noise, active: Sequence[int]):
         elif kind == "cx":
             add("CX", args)
             add("DEPOLARIZE2", args, noise.p2)
-        elif kind in ("mid", "mx", "my", "mz"):
+        elif kind in ("mid", "midz", "mx", "my", "mz"):
             if kind == "my":
                 add("S_DAG", args[:1])
-            if kind != "mz":
+            if kind not in ("mz", "midz"):
                 add("H", args[:1])
                 add("DEPOLARIZE1", args[:1], noise.p1)
             c.append("M", [args[0]], noise.readout)
-            if kind == "mid":
+            if kind in ("mid", "midz"):
                 add("DEPOLARIZE1", [q for q in active if q != args[0]], noise.idle)
         elif kind == "joint":
             add("DEPOLARIZE2", args, noise.joint * 15 / 16)
@@ -172,18 +172,19 @@ def one_sided_faults(s: Setting, triple: Sequence[int], ops: Sequence[Op] | None
     the noiseless circuit: a Pauli on M that flips an outcome, one on A that flips the target's, one on the target
     that flips Z_A. Empty for the mediated witnesses and mid-only: Z_A and X_B, carried back through the circuit,
     stay on A and on B. So noise on M, on A-M, on M-B or on one of A, B alone cannot correlate the two outcomes;
-    only an event that acts on A and B at the same moment can (see location_term)."""
+    only an event that acts on A and B at the same moment can (see location_term). Run 9's rx-zq<Q>: Q is tried as M is."""
     import stim
 
-    if not (s.mid_measured or s.factorial):
+    if not (s.mid_measured or s.factorial or s.readout):
         raise ValueError(f"{s.variant}: the premise is about the witnesses whose target is B")
     a, m, b = triple
+    others = (m,) if s.readout_qubit < 0 else (m, s.readout_qubit)
     insts = []
     for inst in to_stim(build_ops(s, triple) if ops is None else ops, Noise(), triple):
         for group in inst.target_groups():  # stim merges consecutive gates of one kind: split them
             insts.append(stim.CircuitInstruction(inst.name, group, inst.gate_args_copy()))
     out = []
-    for i, (q, p) in itertools.product(range(len(insts)), itertools.product((a, m, b), "XYZ")):
+    for i, (q, p) in itertools.product(range(len(insts)), itertools.product((a, *others, b), "XYZ")):
         c = stim.Circuit()
         for j, inst in enumerate(insts):
             if j == i:
@@ -195,7 +196,7 @@ def one_sided_faults(s: Setting, triple: Sequence[int], ops: Sequence[Op] | None
         for e in c.detector_error_model().flattened():
             if e.type == "error":
                 flips |= {t.val for t in e.targets_copy() if t.is_logical_observable_id()}
-        if (q == m and flips) or (q == a and 1 in flips) or (q == b and 0 in flips):
+        if (q in others and flips) or (q == a and 1 in flips) or (q == b and 0 in flips):
             out.append(f"{p} on {q} before {insts[i]} flips {sorted(flips)}")
     return out
 

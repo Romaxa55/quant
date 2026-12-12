@@ -138,6 +138,13 @@ def parser() -> argparse.ArgumentParser:
                         f"per k and preparation (>= {F.COPIES_MIN}) of four families: with or without CX(A,M), "
                         "CX(M,B), and with M measured or A, M, B waiting as long; lam of the full round split into idle, "
                         "measurement, gates and together")
+    f.add_argument("--reading", type=int, default=0, metavar="N",
+                   help="run 9 (docs/kalai/run-9.md), needs --preps 0+,0- and even --rounds: N untwirled copies per k "
+                        f"and preparation (>= {F.COPIES_MIN}, a multiple of 2^(k-1)) of run 8's rounds without the CX, "
+                        "the window between the barriers varied: A, M and B wait; M read in X; M read in Z; each "
+                        "--reading-qubits qubit read in Z")
+    f.add_argument("--reading-qubits", default="", metavar="Q,...",
+                   help="--reading: other qubits, not A, M or B, to read in Z, one family each, e.g. 7,3")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),
