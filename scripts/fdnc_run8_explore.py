@@ -12,7 +12,14 @@ uv run python scripts/fdnc_run8_explore.py [runs/20261212-060207-fdnc_4-2-5-qi_T
 3. Copies of fx-gate at each k: <x_B>, <z_A> and the covariance of z_A and x_B inside the copy (plain, no windows)
    against M's pattern: B's net count of unrefocused windows n and the rounds w with M in |1>. The same for
    fx-gate-mid, per shot, with M's state taken from its record (round 1: |0>; round j: the outcome of round j - 1):
-   the covariance inside each circuit's shots with that n, averaged over the circuits by shots.
+   the covariance inside each circuit's shots with that n, averaged over the circuits by shots. The covariance here is
+   raw (not over <z_A><x_B>): a joint flip gives a raw covariance proportional to <x_B>, so part of its fall with |n|
+   is <x_B> itself.
+4. fx-gate-mid at the largest k: shots with M "stuck" (a run of ones as the plan's secondary line counts it) against
+   the rest inside the same n (0 and +2, the n those records give): cov/<z_A><x_B> per circuit, mean and its error
+   over the circuits (1 sigma). Is the stuck-M difference only the mix of n?
+
+sigma in 2 is the plain ratio value / bootstrap spread, no Student tail.
 """
 
 import sys
@@ -20,7 +27,7 @@ import sys
 import numpy as np
 
 from qlab import fdnc as F
-from qlab.fdnc.factorial import FACTORIAL, _echo_count, _net_windows
+from qlab.fdnc.factorial import FACTORIAL, _echo_count, _longest_run, _net_windows, stuck_run
 from qlab.fdnc.schemas import COPIES_MIN
 from qlab.fdnc.twirl import _mixture_curve, _sums
 from qlab.fdnc.witness import _zx
@@ -99,6 +106,12 @@ jk = {"idle": base["fx-idle"].lam_se,
 for name in ("idle", "measurement", "gates", "together"):
     sd = float(np.std(pb[name], ddof=1))
     print(f"  {name:20s} {p0[name]:+.5f}   {jk[name]:.5f}            {sd:.5f}        {p0[name] / sd:+.1f}")
+bt = data["metrics"].get("b_turn", {})
+if "leak" in bt:
+    rest = p0["together"] - bt["leak"]
+    rest_se = float(np.hypot(np.std(pb["together"], ddof=1), bt["leak_se"]))
+    print(f"  together less the echo-leak estimate of the run ({bt['leak']:+.5f} +- {bt['leak_se']:.5f}): "
+          f"{rest:+.5f} +- {rest_se:.5f} (bootstrap and leak errors added as independent), {rest / rest_se:+.1f}")
 
 print("\n3. by M's pattern: n = B's net count of unrefocused windows, w = rounds with M in |1> (k >= 2)")
 print("   fx-gate: per copy (both preparations); fx-gate-mid: per shot from M's record, pooled over copies")
@@ -149,3 +162,28 @@ for k in ks:
     zw = np.polyfit(wg, zg, 1)[0]
     print(f"    <z_A> per round with M in |1>: fx-gate {slope:+.5f} +- {se:.5f} (1 sigma, over copies); "
           f"fx-gate-mid {zw:+.5f} (per shot, pooled)")
+
+kmax = max(ks)
+run = stuck_run(kmax)
+print(f"\n4. fx-gate-mid, k={kmax}: shots with a run of >= {run} ones in M's record against the rest, inside the same n")
+for n in (0, 2):
+    vals: dict[bool, list[float]] = {True: [], False: []}
+    shots = {True: 0, False: 0}
+    for s, z, x, arr in circ:
+        if s.variant != "fx-gate-mid" or s.rounds != kmax:
+            continue
+        mm = arr[:, :s.n_mid].astype(np.int64)
+        same_n = _echo_count(mm) == n
+        stuck = _longest_run(mm) >= run
+        for flag in (True, False):
+            sel = same_n & (stuck == flag)
+            if sel.sum() < 30:
+                continue
+            vals[flag].append(float(np.cov(z[sel], x[sel])[0, 1] / (z[sel].mean() * x[sel].mean())))
+            shots[flag] += int(sel.sum())
+    (a, b) = (np.array(vals[True]), np.array(vals[False]))
+    d = a.mean() - b.mean()
+    d_se = float(np.hypot(a.std(ddof=1) / np.sqrt(len(a)), b.std(ddof=1) / np.sqrt(len(b))))
+    print(f"  n={n:+d}: stuck {a.mean():+.4f} +- {a.std(ddof=1) / np.sqrt(len(a)):.4f} ({len(a)} circuits, {shots[True]} shots)"
+          f"  rest {b.mean():+.4f} +- {b.std(ddof=1) / np.sqrt(len(b)):.4f} ({shots[False]} shots)"
+          f"  difference {d:+.4f} +- {d_se:.4f} ({d / d_se:+.1f})")
