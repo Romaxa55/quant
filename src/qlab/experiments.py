@@ -172,7 +172,7 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          preps: tuple[tuple[int, int], ...] = F.SIGNS, phase_bell: bool = False,
          mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16,
          twirl_window_a: str = "IXYZ", probe: int = 0, probe_rounds: tuple[int, ...] = (),
-         factorial: int = 0, reading: int = 0, reading_qubits: tuple[int, ...] = ()) -> Experiment:
+         factorial: int = 0, reading: int = 0, reading_qubits: tuple[int, ...] = (), m_state: int = 0) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
@@ -187,14 +187,19 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     reading, reading_qubits: run 9 (docs/kalai/run-9.md), that many copies per k and preparation of run 8's rounds
     without the CX with the window between the barriers varied (A, M, B wait; M read in X; M read in Z; each qubit of
     reading_qubits read in Z), A=|0> only, even k only, no Bell circuits (there is no CX).
+    m_state: run 10 (docs/kalai/run-10.md), that many identical copies per k and preparation of run 9's rounds with M
+    in one state in every round, |0> or |1>, waiting or read in Z; A=|0> only, even k only, no Bell circuits.
     """
     triple = F.check_triple(triple)
-    if sum((mid_barrier, mid_only, twirl > 0, factorial > 0, reading > 0)) > 1:
-        raise ValueError("--mid-barrier, --mid-only, --twirl, --factorial and --reading are different runs: pick one")
+    if sum((mid_barrier, mid_only, twirl > 0, factorial > 0, reading > 0, m_state > 0)) > 1:
+        raise ValueError("--mid-barrier, --mid-only, --twirl, --factorial, --reading and --m-state are different runs: "
+                         "pick one")
     if reading_qubits and not reading:
         raise ValueError("--reading-qubits goes with --reading")
     if reading and phase_bell:
         raise ValueError("--reading has no CX and no Bell circuits: drop --phase-robust-bell")
+    if m_state and phase_bell:
+        raise ValueError("--m-state has no CX and no Bell circuits: drop --phase-robust-bell")
     if any(q in triple for q in reading_qubits):
         raise ValueError(f"--reading-qubits {list(reading_qubits)}: the qubits read must not be A, M or B {triple}")
     for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only"), (twirl > 0, "--twirl"),
@@ -208,7 +213,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         raise ValueError("--twirl-window-a goes with --twirl")
     if (probe or probe_rounds) and not twirl:
         raise ValueError("--probe goes with --twirl")
-    settings = (F.plan_readout(rounds, reading, reading_qubits, preps=preps) if reading
+    settings = (F.plan_mstate(rounds, m_state, preps=preps) if m_state
+                else F.plan_readout(rounds, reading, reading_qubits, preps=preps) if reading
                 else F.plan_factorial(rounds, factorial, preps=preps) if factorial
                 else F.plan_twirl(rounds, twirl, copies, preps=preps, window_a=twirl_window_a, probe=probe,
                                   probe_rounds=probe_rounds) if twirl
@@ -255,7 +261,17 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
                             "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
                             "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                             "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
-    title = ("what in reading a qubit gives A and B joint flips: M read in X or Z, another qubit read, or waiting"
+    if m_state:
+        extra["witness"] = (f"run 10: {m_state} identical untwirled copies per k and preparation of "
+                            f"{', '.join(F.MSTATE)} (no CX; M in |0> or in |1> in every round, an X on M before round 1 "
+                            f"for |1>; in the window between the barriers A, M, B wait {F.MEAS_CYCLES} cycles, or M is "
+                            "read in Z; a fixed echo of B in rounds 2, 4, 6); spam copies; no Bell circuits, no direct "
+                            "gate")
+        extra["m_state"] = {"copies": m_state, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
+                            "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
+                            "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
+    title = ("does reading M add the same joint part with M in |0> as in |1>" if m_state
+             else "what in reading a qubit gives A and B joint flips: M read in X or Z, another qubit read, or waiting"
              if reading
              else "where the joint part comes from: CX and M's measurement, each on or off" if factorial
              else "mediated CNOT with and without a barrier before M's measurement" if mid_barrier

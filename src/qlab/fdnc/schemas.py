@@ -41,6 +41,10 @@ GATE_FILL = 10  # 200 ns: what the families without CX wait in their place (CX(A
 # wait, M's state by the pattern.
 READOUT_BASE = ("rx-idle", "rx-hm", "rx-zm")
 READOUT_Q = "rx-zq"  # + the number of the qubit read
+# Run 10 (docs/kalai/run-10.md): run 9's rounds with M in one state in every round, read in Z (rs-z<s>) or waiting
+# (rs-w<s>), s = 0 or 1. rs-w<s> is rx-idle and rs-z<s> is rx-zm, op for op, with the pattern s in every round (an X on M
+# before round 1 where s = 1): does reading M add the same joint part with M in |0> as in |1>?
+MSTATE = ("rs-w0", "rs-w1", "rs-z0", "rs-z1")
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,8 @@ class Setting:
         if self.variant.startswith("rx-") and not (self.variant in READOUT_BASE
                                                    or re.fullmatch(rf"{READOUT_Q}\d+", self.variant)):
             raise ValueError(f"{self.variant!r}: run 9's families are {READOUT_BASE} and {READOUT_Q}<qubit>")
+        if self.variant.startswith("rs-") and self.variant not in MSTATE:
+            raise ValueError(f"{self.variant!r}: run 10's families are {MSTATE}")
 
     @property
     def name(self) -> str:
@@ -95,8 +101,13 @@ class Setting:
 
     @property
     def readout(self) -> bool:
-        """One of run 9's families: run 8's rounds without the CX, the window between barriers varied."""
-        return self.variant.startswith("rx-")
+        """One of run 9's or run 10's families: run 8's rounds without the CX, the window between barriers varied."""
+        return self.variant.startswith(("rx-", "rs-"))
+
+    @property
+    def mstate(self) -> bool:
+        """One of run 10's families (MSTATE): M in one state in every round, read in Z or waiting."""
+        return self.variant in MSTATE
 
     @property
     def readout_qubit(self) -> int:
@@ -116,7 +127,7 @@ class Setting:
     @property
     def mid_record(self) -> bool:
         """A qubit is read every round, one bit per round before A's and B's (M in X, M in Z, or run 9's Q in Z)."""
-        return self.mid_measured or self.variant == "rx-zm" or self.readout_qubit >= 0
+        return self.mid_measured or self.variant in ("rx-zm", "rs-z0", "rs-z1") or self.readout_qubit >= 0
 
     @property
     def m_pattern(self) -> tuple[int, ...]:
@@ -126,7 +137,9 @@ class Setting:
         multiple of 2^(k-1) the copies run through every pattern equally often, so the covariance between copies is that
         of independent fair bits per round, as with M measured, not of a sample of them (plan_factorial checks the
         multiple). In fx-gate-mid and fx-mid M's state is the outcome of its last measurement, different in every
-        shot."""
+        shot. Run 10 (MSTATE): the family's state in every round, the same in every copy."""
+        if self.mstate:
+            return (int(self.variant[-1]),) * self.rounds
         if self.variant not in ("fx-gate", "fx-idle") and not (self.readout and not self.mid_measured):
             return ()  # run 9: every family but rx-hm (M read in X) takes the patterns, as fx-idle does
         free = self.rounds - 1
@@ -308,6 +321,28 @@ def plan_readout(rounds: Iterable[int], copies: int, qubits: Iterable[int] = (),
     return out
 
 
+def plan_mstate(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[int]] = ((0, 0), (0, 1)),
+                seed: int | None = 2026) -> list[Setting]:
+    """Run 10 (docs/kalai/run-10.md): `copies` identical copies per k and preparation of rs-w0, rs-w1, rs-z0 and rs-z1
+    (M in |0> or |1> in every round, waiting or read in Z), as many copies of spam, shuffled together so that drift
+    between circuits hits every family alike. Even k only (B's fixed echo, as in run 9), A=|0> only."""
+    rounds = sorted(set(rounds))
+    preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
+    if len(preps) < 2 or any(p not in SIGNS for p in preps) or any(sa for sa, _ in preps):
+        raise ValueError(f"need the two A=|0> preparations 0+,0- (or a subset of at least two), got {preps}")
+    if len(rounds) < 2 or min(rounds) < 2 or any(k % 2 for k in rounds):
+        raise ValueError(f"need at least two even round counts >= 2 (B's fixed echo balances B's windows only at even k), "
+                         f"got {rounds}")
+    if copies < COPIES_MIN:
+        raise ValueError(f"need at least {COPIES_MIN} copies per cell: the error comes from their spread")
+    out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
+    out += [Setting(v, k, sa, sb, instance=t) for v in MSTATE for k in rounds for sa, sb in preps
+            for t in range(copies)]
+    if seed is not None:
+        random.Random(seed).shuffle(out)
+    return out
+
+
 def _image_through_cx(pc: str, pt: str) -> tuple[str, str]:
     """Paulis (q_c, q_t) with CX (p_c x p_t) = (q_c x q_t) CX up to a phase."""
     bits = {"I": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
@@ -377,8 +412,8 @@ def build_ops(s: Setting, triple: Sequence[int]) -> list[Op]:
             o.append(fence)
             if s.mid_measured:
                 o.append(("mid", m, i))
-            elif s.variant == "rx-zm":
-                o.append(("midz", m, i))  # run 9: M read in Z in the state the pattern gave it
+            elif s.variant in ("rx-zm", "rs-z0", "rs-z1"):
+                o.append(("midz", m, i))  # runs 9, 10: M read in Z in the state the pattern gave it
             elif q >= 0:
                 o.append(("midz", q, i))  # run 9: Q read in Z (it stays in |0>) while A, M and B wait at the fences
             else:

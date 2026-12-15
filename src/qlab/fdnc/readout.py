@@ -123,14 +123,14 @@ def _run8_line(parts: dict[str, dict], lines: list[str], metrics: dict) -> None:
 
 
 def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: int, lines: list[str],
-                   metrics: dict) -> None:
-    """Secondary, description: in rx-zm M is read in Z in a computational state its pattern gives; its record against
-    the pattern at k (readout errors and relaxation between readings), and the covariance in the shots with a reading
-    off the pattern against the rest."""
+                   metrics: dict, variant: str = "rx-zm", label: str = "M read in Z", key: str = "pattern") -> None:
+    """Secondary, description: in rx-zm (run 10: rs-z0, rs-z1) M is read in Z in a computational state its pattern
+    gives; its record against the pattern at k (readout errors and relaxation between readings), and the covariance in
+    the shots with a reading off the pattern against the rest."""
     p10, p01, split = [], [], []
     first = np.zeros((2, 2))  # by the pattern's bit: [first readings off the pattern, readings with none off before]
     for s, arr in zip(settings, bits, strict=True):
-        if s.variant != "rx-zm" or s.rounds != k:
+        if s.variant != variant or s.rounds != k:
             continue
         mm = arr[:, :s.n_mid].astype(np.int8)
         pat = np.array(s.m_pattern, dtype=np.int8)
@@ -152,7 +152,7 @@ def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: i
                  "read_0_given_1": float(np.mean(p01)) if p01 else math.nan,
                  "first_1_given_0": float(first[0, 0] / first[0, 1]) if first[0, 1] else math.nan,
                  "first_0_given_1": float(first[1, 0] / first[1, 1]) if first[1, 1] else math.nan}
-    text = (f"  M read in Z, k={k}: reads 1 where its pattern gives 0 in {out['read_1_given_0']:.4f}, 0 where it gives "
+    text = (f"  {label}, k={k}: reads 1 where its pattern gives 0 in {out['read_1_given_0']:.4f}, 0 where it gives "
             f"1 in {out['read_0_given_1']:.4f} of readings; the first reading off the pattern in a shot, per reading "
             f"with none off before it: 1 where 0 {out['first_1_given_0']:.4f}, 0 where 1 {out['first_0_given_1']:.4f}")
     if len(split) >= 2:
@@ -164,7 +164,7 @@ def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: i
                  f"in the rest {out['cov_rest']:+.4f}, difference {out['diff']:+.4f} +- {out['diff_se']:.4f} (1 sigma, "
                  f"spread of {len(sp)} circuits)")
     lines.append(text)
-    metrics["pattern"] = out
+    metrics[key] = out
 
 
 def _p1_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], fams: Sequence[str], labels: dict[str, str],
