@@ -79,14 +79,12 @@ print("\n2. Expected precision (from run 9, 32768 shots, 32 copies):")
 gain = {}
 for fam in ("rx-zm", "rx-idle"):
     y_se = {int(k): v for k, v in m[fam]["y_se"].items()}
-    zx = {int(k): v for k, v in m[fam]["zx"].items()}
     step = (y_se[6] - y_se[2]) / 4  # y's error per k grows about linearly over k = 2..6
     y_se[8] = y_se[6] + 2 * max(step, 0.0)
-    zx8 = zx[6] - (zx[2] - zx[6]) / 2
     gain[fam] = slope_se([2, 4, 6, 8], [y_se[k] for k in (2, 4, 6, 8)]) / slope_se(
         [2, 4, 6], [y_se[k] for k in (2, 4, 6)])
     print(f"   {fam}: lam's error on k = 2, 4, 6 {m[fam]['lam_se']:.7f}; with k = 8 about x{gain[fam]:.2f} -> "
-          f"{m[fam]['lam_se'] * gain[fam]:.7f}; <zx> at k = 8 about {zx8:.2f} (k = 6: {zx[6]:.3f})")
+          f"{m[fam]['lam_se'] * gain[fam]:.7f}")
 for label, g in (("k = 2, 4, 6", {"rx-zm": 1.0, "rx-idle": 1.0}), ("k = 2, 4, 6, 8", gain)):
     se = math.sqrt(2 * (m["rx-zm"]["lam_se"] * g["rx-zm"]) ** 2 + 2 * (m["rx-idle"]["lam_se"] * g["rx-idle"]) ** 2)
     powers = "; ".join(f"-{e:.5f}: {e / se:.1f} sigma, power {NormalDist().cdf(e / se - 3):.0%}"

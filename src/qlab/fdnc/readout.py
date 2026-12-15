@@ -167,7 +167,8 @@ def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: i
         d = sp[:, 1] - sp[:, 2]
         out.update(share_off=float(sp[:, 0].mean()), cov_off=float(sp[:, 1].mean()), cov_rest=float(sp[:, 2].mean()),
                    diff=float(d.mean()), diff_se=float(d.std(ddof=1) / math.sqrt(len(d))), circuits=len(sp))
-        text += (f"; shots with a reading off the pattern {out['share_off']:.4f}, cov/<zx> there {out['cov_off']:+.4f}, "
+        off_what = "pattern" if p10 and p01 else "state"
+        text += (f"; shots with a reading off the {off_what} {out['share_off']:.4f}, cov/<zx> there {out['cov_off']:+.4f}, "
                  f"in the rest {out['cov_rest']:+.4f}, difference {out['diff']:+.4f} +- {out['diff_se']:.4f} (1 sigma, "
                  f"spread of {len(sp)} circuits)")
     lines.append(text)

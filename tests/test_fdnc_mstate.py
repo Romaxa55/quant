@@ -208,4 +208,6 @@ def test_decayed_family_gives_no_verdict_not_an_error():
     for s, b in zip(PLAN, bits, strict=True):
         if s.variant == "rs-w1" and s.rounds == 4:
             b[:, s.n_mid + 1] = rng.random(len(b)) < (0.52 if s.sb == 0 else 0.48)
-    assert F.analyze(PLAN, bits, TRIPLE, window=2048).metrics["verdict"].startswith("NO VERDICT")
+    res = F.analyze(PLAN, bits, TRIPLE, window=2048)
+    assert res.metrics["verdict"].startswith("NO VERDICT")
+    assert math.isnan(res.metrics["x_b"]["rs-w1"]["slope"])  # the secondary line gives nan, not an error
