@@ -8,6 +8,8 @@ for a window shorter than the download. This script downloads now, when Tuna-9 m
 not offline and creates every missing batch without waiting for results: the same circuits of the plan, the same
 shots, the same batches as qlab would send (BackendTarget.run). Each new batch id is printed and then written to the
 file (atomically) as soon as the batch exists. Circuits still queued or running in a listed batch are not sent again.
+Tuna-9 keeps at most 5 of our batches in its queue (HTTP 429 at batch creation; no batch is created, an empty project
+is): the script waits while 5 of the listed batches are queued or running, and after a 429 retries the same batch.
 Afterwards `qlab fdnc ... --qi-batches <all ids in the file>` collects the 1024 circuits and analyses them as planned.
 Outcomes are not printed.
 
@@ -29,6 +31,38 @@ RUN = ["fdnc", "--triple", "4,2,5", "--rounds", "2,4,6", "--preps", "0+,0-", "--
        "--reading-qubits", "7,3", "-s", "32768", "-t", "qi:Tuna-9"]
 MISSING_MAX = 174  # 1024 circuits, 850 finished before the outage (resume of 2026-12-14T16:30Z)
 POLL_S = 60
+SLOT_POLL_S = 20
+REFUSED_MAX_S = 300
+QUEUE_MAX = 5  # QI's limit of our batches queued at once on Tuna-9 (HTTP 429, 2026-12-15)
+
+
+def queue_full(exc: Exception) -> bool:
+    """QI's 429 'Backend type Tuna-9 allows a maximum of 5 batch jobs in the queue at the same time'."""
+    text = f"{getattr(exc, 'body', '')} {exc}"
+    return getattr(exc, "status", None) == 429 and "batch jobs in the queue" in text
+
+
+def our_queue(backend_type_id: int, ours: set[int]) -> tuple[int | None, str]:
+    """How many of the listed batches are queued, reserved or running, and why the count failed (None, reason).
+
+    QIBackend.run creates a project before the batch, so each refused batch would leave an empty project behind:
+    waiting here keeps the 429 for races only. Only batch ids from the file count, whatever else the listing shows."""
+    from compute_api_client import ApiClient, BatchJobsApi
+    from qi2_shared.client import config
+    from qi2_shared.utils import run_async
+
+    active = ("queued", "reserved", "running")
+
+    async def count() -> int:
+        async with ApiClient(config()) as client:
+            page = await BatchJobsApi(client).read_batch_jobs_batch_jobs_get(
+                sort_by="-created_on", size=20, backend_type_id=backend_type_id)
+            return sum(1 for b in page.items if b.id in ours and getattr(b.status, "value", b.status) in active)
+
+    try:
+        return run_async(count()), ""
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {str(exc)[:120]}"
 
 
 def now() -> str:
@@ -129,19 +163,42 @@ def main() -> int:
         return 3
     say(f"Tuna-9 {st}: creating {len(parts)} batches of up to {chunk} circuits")
     n = 0
+    waiting_slot = False
+    check_failed = ""
+    refused = 0
     while n < len(parts):
         part = parts[n]
+        queued, why = our_queue(backend.id, set(read_ids(path)))
+        if why != check_failed:
+            say(f"slot check failed ({why}); relying on QI's 429" if why else "slot check works again")
+            check_failed = why
+        if queued is not None and queued >= QUEUE_MAX:
+            if not waiting_slot:
+                say(f"batch {n + 1} of {len(parts)}: {queued} of our batches queued or running; waiting for a slot")
+                waiting_slot = True
+            time.sleep(SLOT_POLL_S)
+            continue
         try:
             job = backend.run(part, shots=shots, memory=exp.memory)
         except RuntimeError as exc:
             if "can't be submitted" in str(exc):  # QIBackend.run refuses before creating anything
                 say(f"batch {n + 1} of {len(parts)} not created: {exc}; waiting")
+                waiting_slot = False
                 wait_online(backend, "offline")
                 continue
             raise_text = f"{type(exc).__name__}: {exc}"
         except Exception as exc:
+            if queue_full(exc):  # refused at batch creation (2026-12-15: no batch left behind), so a retry is safe
+                pause = min(SLOT_POLL_S * 2 ** refused, REFUSED_MAX_S)
+                refused += 1
+                say(f"batch {n + 1} of {len(parts)}: QI says the queue is full while we count {queued} "
+                    f"(refusal {refused}, one empty project each); retrying in {pause} s")
+                time.sleep(pause)
+                continue
             raise_text = f"{type(exc).__name__}: {exc}"
         else:
+            waiting_slot = False
+            refused = 0
             bid = str(job.batch_job_id)
             say(f"created batch {bid} ({n + 1} of {len(parts)}, {len(part)} circuits)")
             append_id(path, bid)
