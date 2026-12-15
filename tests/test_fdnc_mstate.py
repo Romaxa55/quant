@@ -200,3 +200,12 @@ def test_cli_stim_and_from_run(tmp_path, monkeypatch, capsys):
     assert "STATE-DEPENDENT" in capsys.readouterr().out
     assert cli.main(["fdnc", "--from-run", str(path), "--m-state", "8"]) == 2
     assert "--m-state" in capsys.readouterr().err
+
+
+def test_decayed_family_gives_no_verdict_not_an_error():
+    bits = F.simulate(PLAN, TRIPLE, F.Noise(p2=0.01, p1=0.001, readout=0.02, prep=0.005, idle=0.005), 400, seed=3)
+    rng = np.random.default_rng(0)
+    for s, b in zip(PLAN, bits, strict=True):
+        if s.variant == "rs-w1" and s.rounds == 4:
+            b[:, s.n_mid + 1] = rng.random(len(b)) < (0.52 if s.sb == 0 else 0.48)
+    assert F.analyze(PLAN, bits, TRIPLE, window=2048).metrics["verdict"].startswith("NO VERDICT")

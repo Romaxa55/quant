@@ -75,8 +75,10 @@ def _xb_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Seque
     ks_arr = np.array(ks, dtype=float)
 
     def slope(v: str, leave: int | None) -> float:
-        ys = [math.log(np.mean([x for t, by_k in per[v].items() if t != leave for x in by_k.get(k, [])])) for k in ks]
-        return float(np.polyfit(ks_arr, ys, 1)[0])
+        means = [float(np.mean([x for t, by_k in per[v].items() if t != leave for x in by_k.get(k, [])])) for k in ks]
+        if not all(math.isfinite(y) and y > 0 for y in means):
+            return math.nan  # <x_B> at or below 0 at some k: the signal decayed, no logarithm
+        return float(np.polyfit(ks_arr, np.log(means), 1)[0])
 
     est: dict[str, tuple[float, float]] = {}
     for v in MSTATE:
@@ -91,11 +93,12 @@ def _xb_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Seque
     for key, plus, minus in (("read 1-0", "rs-z1", "rs-z0"), ("wait 1-0", "rs-w1", "rs-w0")):
         d, se = est[plus][0] - est[minus][0], math.hypot(est[plus][1], est[minus][1])
         out[key] = {"value": d, "se": se}
-        lines.append(f"  {key}: {d:+.4f} +- {se:.4f} (1 sigma, {_sigma(d / se, '+')} sigma)")
+        lines.append(f"  {key}: {d:+.4f} +- {se:.4f} (1 sigma, {_sigma(d / se if se > 0 else math.nan, '+')} sigma)")
     d = out["read 1-0"]["value"] - out["wait 1-0"]["value"]
     se = math.hypot(out["read 1-0"]["se"], out["wait 1-0"]["se"])
     out["read less wait"] = {"value": d, "se": se}
-    lines.append(f"  read 1-0 less wait 1-0: {d:+.4f} +- {se:.4f} (1 sigma, {_sigma(d / se, '+')} sigma)")
+    lines.append(f"  read 1-0 less wait 1-0: {d:+.4f} +- {se:.4f} (1 sigma, "
+                 f"{_sigma(d / se if se > 0 else math.nan, '+')} sigma)")
     metrics["x_b"] = out
 
 
@@ -140,7 +143,8 @@ def _analyze_mstate(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
     lines = [f"Qubits A={a}, M={m}, B={b}: A-M and M-B coupled, A-B never interact directly; no CX in this run.",
              "Run 10: does reading M add the same joint part with M in |0> as in |1>? A=|0>; M in one state in every "
              "round (|1>: an X on M before round 1); between the barriers A, M and B wait (wait 40 cycles = 800 ns) or "
-             "M is read in Z; B gets a fixed echo (X in rounds 2, 4, 6) and k is even, so B has no unrefocused window.",
+             "M is read in Z; B gets a fixed echo (X in every even round) and k is even, so B's windows between the barriers "
+             "are refocused.",
              "lam = joint flip weight per round: covariance of the mixture of a family's copies (identical circuits), "
              "slope over k, error from the spread between copies (jackknife).",
              f"Preparations: {', '.join(_prep_key(*p) for p in preps)}."]
@@ -180,7 +184,7 @@ def _analyze_mstate(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
                           label=LABELS[v], echo=False, who="M", memory=False, stuck=False)
     kmax = max(ks)
     lines.append("Secondary: M's record against its state where M is read (description; in |1> a reading off the state "
-                 "is a readout error or M relaxed, and X pulses are relative, so a relaxed M stays in |0>):")
+                 "is a readout error or M relaxed; there is no X on M after round 1, so a relaxed M stays in |0>):")
     for v in ("rs-z0", "rs-z1"):
         _pattern_lines(settings, bits, kmax, lines, metrics, variant=v, label=LABELS[v], key=f"pattern {v}")
     metrics.update(flags=flags)

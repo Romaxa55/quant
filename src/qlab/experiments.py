@@ -265,8 +265,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         extra["witness"] = (f"run 10: {m_state} identical untwirled copies per k and preparation of "
                             f"{', '.join(F.MSTATE)} (no CX; M in |0> or in |1> in every round, an X on M before round 1 "
                             f"for |1>; in the window between the barriers A, M, B wait {F.MEAS_CYCLES} cycles, or M is "
-                            "read in Z; a fixed echo of B in rounds 2, 4, 6); spam copies; no Bell circuits, no direct "
-                            "gate")
+                            "read in Z; a fixed echo of B, X in every even round); spam copies; no Bell circuits, no "
+                            "direct gate")
         extra["m_state"] = {"copies": m_state, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
                             "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                             "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}

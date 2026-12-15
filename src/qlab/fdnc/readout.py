@@ -152,9 +152,16 @@ def _pattern_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], k: i
                  "read_0_given_1": float(np.mean(p01)) if p01 else math.nan,
                  "first_1_given_0": float(first[0, 0] / first[0, 1]) if first[0, 1] else math.nan,
                  "first_0_given_1": float(first[1, 0] / first[1, 1]) if first[1, 1] else math.nan}
-    text = (f"  {label}, k={k}: reads 1 where its pattern gives 0 in {out['read_1_given_0']:.4f}, 0 where it gives "
-            f"1 in {out['read_0_given_1']:.4f} of readings; the first reading off the pattern in a shot, per reading "
-            f"with none off before it: 1 where 0 {out['first_1_given_0']:.4f}, 0 where 1 {out['first_0_given_1']:.4f}")
+    if p10 and p01:
+        text = (f"  {label}, k={k}: reads 1 where its pattern gives 0 in {out['read_1_given_0']:.4f}, 0 where it gives "
+                f"1 in {out['read_0_given_1']:.4f} of readings; the first reading off the pattern in a shot, per reading "
+                f"with none off before it: 1 where 0 {out['first_1_given_0']:.4f}, 0 where 1 {out['first_0_given_1']:.4f}")
+    else:  # run 10: M in one state, only one way off it
+        bit = 0 if p10 else 1
+        off = out["read_1_given_0"] if bit == 0 else out["read_0_given_1"]
+        first_off = out["first_1_given_0"] if bit == 0 else out["first_0_given_1"]
+        text = (f"  {label}, k={k}: reads {1 - bit} where its state is {bit} in {off:.4f} of readings; the first such "
+                f"reading in a shot, per reading with none off before it: {first_off:.4f}")
     if len(split) >= 2:
         sp = np.array(split)
         d = sp[:, 1] - sp[:, 2]
