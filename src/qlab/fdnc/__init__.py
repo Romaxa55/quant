@@ -51,6 +51,10 @@ Variants:
                fx-gate, fx-idle); fx-gate-mid is mediated-barrier. Setting.m_pattern, fixed per copy, gives M its state
                where it is not measured; where there is no CX, Setting.e_pattern gives B a fixed echo, X in rounds 2,
                4, 6. lam of the full round is split into idle, measurement, gates, together
+    rx-*       run 9 (docs/kalai/run-9.md, plan_readout, readout.py): run 8's rounds without the CX, even k only, the
+               window between the barriers varied: rx-idle (A, M, B wait; fx-idle), rx-hm (M read in X; fx-mid), rx-zm
+               (M read in Z in the state its pattern gave it, no H), rx-zq<Q> (another qubit Q, left in |0>, read in Z
+               while A, M and B wait at the barriers). Which part of reading a qubit gives A and B a joint flip
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -131,6 +135,14 @@ from qlab.fdnc.probe import (
     probe_reading,
     ratio_slope,
 )
+from qlab.fdnc.readout import (
+    BASE_LABELS,
+    CONTRASTS,
+    _analyze_readout,
+    _between_lines,
+    _run8_line,
+    _verdict_readout,
+)
 from qlab.fdnc.schemas import (
     BELL_PHASE_BASES,
     COPIES_MIN,
@@ -138,6 +150,8 @@ from qlab.fdnc.schemas import (
     GATE_FILL,
     MEAS_CYCLES,
     MEASURE,
+    READOUT_BASE,
+    READOUT_Q,
     SIGNS,
     TWIRL_MIN,
     VARIANTS,
@@ -152,8 +166,10 @@ from qlab.fdnc.schemas import (
     circuit,
     plan,
     plan_factorial,
+    plan_readout,
     plan_twirl,
     transpile_options,
+    width,
 )
 from qlab.fdnc.shape import (
     SHAPE_MODELS,

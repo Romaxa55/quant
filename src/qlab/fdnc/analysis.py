@@ -14,6 +14,7 @@ from qlab.fdnc.fmt import _down, _sigma, _up
 from qlab.fdnc.schemas import SIGNS, WITNESSES, Setting
 from qlab.fdnc.stats import P_FLAG, Z95, Z95_ONE, _stats
 from qlab.fdnc.factorial import _analyze_factorial
+from qlab.fdnc.readout import _analyze_readout
 from qlab.fdnc.twirl import _analyze_twirl
 from qlab.fdnc.witness import Result, Variant, _bell_parity, _variant, _zx
 
@@ -29,7 +30,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
         if not keep <= avail:
             raise ValueError(f"preparations {sorted(keep - avail)} are not in this run (it has {sorted(avail)})")
         pairs = [(s, arr) for s, arr in zip(settings, bits, strict=True)
-                 if not (s.variant == "spam" or s.variant in WITNESSES or s.factorial) or (s.sa, s.sb) in keep]
+                 if not (s.variant == "spam" or s.variant in WITNESSES or s.factorial or s.readout)
+                 or (s.sa, s.sb) in keep]
         settings, bits = [s for s, _ in pairs], [arr for _, arr in pairs]
     if window < 2:
         raise ValueError("window must be >= 2 shots")
@@ -39,6 +41,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
     if any(s.factorial for s in settings):
         return _analyze_factorial(settings, bits, triple, window)
+    if any(s.readout for s in settings):
+        return _analyze_readout(settings, bits, triple, window)
     if any(s.instance >= 0 for s in settings):
         return _analyze_twirl(settings, bits, triple, window)
     spam = [(s, arr) for s, arr in zip(settings, bits, strict=True) if s.variant == "spam"]

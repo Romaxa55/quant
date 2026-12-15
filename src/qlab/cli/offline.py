@@ -204,17 +204,17 @@ def _fdnc_from_run(args) -> int:
     path = Path(args.from_run)
     try:
         if args.phase_robust_bell or args.mid_barrier or args.mid_only or args.twirl or args.copies is not None \
-                or args.twirl_window_a != "IXYZ" or args.probe is not None or args.probe_rounds or args.factorial:
+                or args.twirl_window_a != "IXYZ" or args.probe is not None or args.probe_rounds or args.factorial \
+                or args.reading or args.reading_qubits:
             raise ValueError("--phase-robust-bell, --mid-barrier, --mid-only, --twirl, --copies, --twirl-window-a, "
-                             "--probe, --probe-rounds and --factorial choose the circuits of a new run; a saved run "
-                             "is analysed "
-                             "with the circuits it has")
+                             "--probe, --probe-rounds, --factorial, --reading and --reading-qubits choose the circuits "
+                             "of a new run; a saved run is analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None
         if args.use_rounds:
             rounds = sorted(set(_ints(args.use_rounds)))
-            have = sorted({s.rounds for s in settings if s.variant in (*F.WITNESSES, *F.FACTORIAL)})
+            have = sorted({s.rounds for s in settings if s.variant in (*F.WITNESSES, *F.FACTORIAL) or s.readout})
             if not set(rounds) <= set(have):
                 raise ValueError(f"--use-rounds {rounds}: this run has k in {have}")
             settings, bits = F.select_rounds(settings, bits, rounds)
