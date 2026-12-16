@@ -166,8 +166,8 @@ def _lag(raw: dict[int, list], window: int) -> tuple[float, float]:
 
 def _lag_slope(raw: dict[int, list], window: int) -> tuple[float, float]:
     """Run 11: the slope over k of the next-shot covariance (z with the next shot's x, windowed, per k) divided by
-    the mean over circuits of <z><x> (close to y's <zx>), weighted least squares over k. A next-shot covariance the same at every k goes into the fit's
-    intercept, not into lam; only its change with k can move lam."""
+    the mean over circuits of <z><x> (close to y's <zx>), weighted least squares over k. A next-shot covariance the
+    same at every k goes into the fit's intercept, not into lam; only its change with k can move lam."""
     ks, ys, ws = [], [], []
     for k in sorted(raw):
         c, se = _windowed_cov([(z[:-1], x[1:]) for z, x in raw[k]], window)

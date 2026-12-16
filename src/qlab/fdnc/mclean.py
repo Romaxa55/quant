@@ -13,7 +13,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from qlab.fdnc.data import _prep_key
-from qlab.fdnc.factorial import _alone_lines, _family_lines, _part_lines, _spam_lines
+from qlab.fdnc.factorial import PART_SIGMA, _alone_lines, _family_lines, _part_lines, _spam_lines
 from qlab.fdnc.fmt import _sigma
 from qlab.fdnc.mstate import CONTRASTS, _verdict_mstate, _xb_lines
 from qlab.fdnc.readout import _pattern_lines
@@ -101,9 +101,9 @@ def _event_check(e_parts: dict[str, dict]) -> str:
     r = e_parts.get("state", {})
     if "value" not in r or not math.isfinite(r.get("sigma", math.nan)):
         return "not read: 'state' on every shot is withheld or has no finite sigma"
-    if r["sigma"] <= -3:
-        return (f"'state' on every shot {_sigma(r['sigma'], '+')} sigma (needs <= -3): an event seen only in |1> "
-                "does not explain the clean-shot reading alone")
+    if r["sigma"] <= -PART_SIGMA:
+        return (f"'state' on every shot {_sigma(r['sigma'], '+')} sigma (needs <= -{PART_SIGMA:g}): an event seen "
+                "only in |1> does not explain the clean-shot reading alone")
     if r["lower95"] <= 0 <= r["upper95"]:
         return (f"'state' on every shot {_sigma(r['sigma'], '+')} sigma, its 95% interval contains 0: an event seen "
                 "only in |1> could explain the clean-shot reading")
@@ -128,7 +128,8 @@ def _models_line(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Se
         return
     pred_h, pred_e = slope * r0c["value"], r0e["value"]
     every["models"].update(observed=obs["value"], observed_se=obs["se"], only_in_0=pred_h, event=pred_e)
-    lines.append(f"  read1 on every shot {obs['value']:+.5f} +- {obs['se']:.5f} (1 sigma); if only readings in |0> add, "
+    lines.append(f"  read1 on every shot {obs['value']:+.5f} +- {obs['se']:.5f} (1 sigma); if only readings in |0> "
+                 "add, "
                  f"per reading: s x read0 (clean) = {slope:.3f} x {r0c['value']:+.5f} = {pred_h:+.5f}; if an event "
                  f"seen only in |1>: read0 (every shot) = {pred_e:+.5f} (s: readings off M's state per shot of rc-z1, "
                  "slope over k; " + ", ".join(f"k={k}: {n:.3f}" for k, n in zip(ks, n_off, strict=True)) + ")")
@@ -203,7 +204,8 @@ def _analyze_mclean(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
     lines.append("Secondary: share of the clean shots of M read in Z (description):")
     _share_lines(settings, bits, ks, lines, metrics)
 
-    lines.append(f"Secondary: every shot of M read in Z, as run 10 read them (description; run 10's 'state' by its plan "
+    lines.append("Secondary: every shot of M read in Z, as run 10 read them (description; run 10's 'state' by its "
+                 f"plan "
                  f"{RUN10_STATE:+.5f}, on the clean shots, exploratory, {RUN10_CLEAN:+.5f}):")
     every: dict = {}
     e_flags: list[str] = []
