@@ -8,10 +8,14 @@ uv run python scripts/fdnc_run11_check.py [run 10's runs/*.json]
    noise the verdict is NOT STATE-DEPENDENT with nothing named; with the model's joint part in rc-z0 only it is
    STATE-DEPENDENT with read0; in rc-z0 and rc-z1 NOT STATE-DEPENDENT with read0 and read1; with a joint flip of A and B
    that comes with a flip of M after each reading (X_M X_A Z_B) the clean shots show no lam and the verdict is NOT
-   STATE-DEPENDENT with nothing named, while every shot of rc-z0 and rc-z1 shows it.
+   STATE-DEPENDENT with nothing named, while every shot of rc-z0 and rc-z1 shows it; with the plan's alternative, an
+   event after each reading that flips A and B and drops an excited M (X_A Z_B in rc-z0, X_M X_A Z_B in rc-z1), the
+   clean-shot verdict is STATE-DEPENDENT with read0 only, and the event check says such an event could explain it.
 2. Expected precision: run 10's data read as run 11 (rs-* renamed rc-*, the clean shots of rs-z0, rs-z1): the families'
    lam errors at 32 copies, scaled to 64 (error ~ 1/sqrt(copies)); the error of 'state' and the power to reach -3 sigma
-   for a few sizes; the share of clean shots and <zx> at k = 8.
+   for a few sizes; the share of clean shots and <zx> at k = 8. The event check: 'state' on every shot if only readings
+   in |0> add, -(1 - s) x read0 (clean), with run 10's s and read0, its error at 64 copies and the power to reach -3
+   sigma.
 3. The next-shot check: run 10's slopes over k of the next-shot covariance and their errors, scaled to 64 copies; the
    chance that a family with no such slope is blocked.
 """
@@ -54,15 +58,17 @@ indep = F.Noise(p2=0.06, p1=0.001, readout=0.05, prep=0.01, idle=0.02)
 a, m, b = TRIPLE
 
 
-def event_stim(ops, noise, active, p=0.002):
+def event_stim(ops, noise, active, p=0.002, only_in_1=False):
     c = real_stim(ops, noise, active)
     if not any(op[0] == "midz" for op in ops):
         return c
+    flip_m = not only_in_1 or ("x", m) in ops  # only_in_1: M flips with the event only where it is in |1> (rc-z1)
     out = stim.Circuit()
     for inst in c:
         out.append(inst)
         if inst.name == "M" and [t.value for t in inst.targets_copy()] == [m]:
-            out.append("CORRELATED_ERROR", [stim.target_x(m), stim.target_x(a), stim.target_z(b)], p)
+            out.append("CORRELATED_ERROR", ([stim.target_x(m)] if flip_m else []) + [stim.target_x(a),
+                                                                                    stim.target_z(b)], p)
     return out
 
 
@@ -71,13 +77,16 @@ cases = (("independent noise", indep, None, False, r"NOT STATE-DEPENDENT: .*; no
           r"STATE-DEPENDENT: reading M in \|0> .*at least 3 sigma: read0"),
          ("joint part in rc-z0 and rc-z1", joint, {"rc-z0", "rc-z1"}, False,
           r"NOT STATE-DEPENDENT: .*at least 3 sigma: read0, read1"),
-         ("joint flip with a flip of M after each reading", indep, None, True,
-          r"NOT STATE-DEPENDENT: .*; no other difference reaches 3 sigma"))
+         ("joint flip with a flip of M after each reading", indep, None, "event",
+          r"NOT STATE-DEPENDENT: .*; no other difference reaches 3 sigma"),
+         ("event seen only in |1> (the plan's alternative)", indep, None, "only_in_1",
+          r"STATE-DEPENDENT: .*; at least 3 sigma: read0"))
 for title, noise, only, event, expect in cases:
     N.build_ops = real_ops if only is None else (
         lambda s, t, only=only: real_ops(s, t) if s.variant in only else [op for op in real_ops(s, t)
                                                                            if op[0] != "joint"])
-    N.to_stim = event_stim if event else real_stim
+    N.to_stim = (real_stim if not event else event_stim if event == "event"
+                 else lambda o, n, act: event_stim(o, n, act, only_in_1=True))
     bits = F.simulate(plan, TRIPLE, noise, SHOTS, seed=7)
     res = F.analyze(plan, bits, TRIPLE, window=DEFAULT_WINDOW)
     v = res.metrics["verdict"]
@@ -85,7 +94,10 @@ for title, noise, only, event, expect in cases:
     every = "  ".join(f"{s} every shot {res.metrics['every_shot'][s]['lam']:+.5f} +- "
                       f"{res.metrics['every_shot'][s]['lam_se']:.5f}" for s in ("rc-z0", "rc-z1"))
     ok = re.fullmatch(expect, v) is not None
-    print(f"   {title}: {v}\n      {lams}\n      {every}\n      as expected: {ok}")
+    check = res.metrics["every_shot"]["event_check"]
+    if event == "only_in_1":
+        ok = ok and "could explain" in check
+    print(f"   {title}: {v}\n      {lams}\n      {every}\n      event check: {check}\n      as expected: {ok}")
     assert ok, title
 N.build_ops, N.to_stim = real_ops, real_stim
 
@@ -105,6 +117,14 @@ print(f"   'state' on the clean shots: error {state_se:.7f} (1 sigma) at {COPIES
 nd = NormalDist()
 print("   power to reach -3 sigma: " + ", ".join(f"{-e:+.5f}: {nd.cdf(e / state_se - 3):.0%}"
                                                for e in (0.00008, 0.00010, 0.00012, 0.00015, 0.00020)))
+ev = res10.metrics["every_shot"]
+s_off = ev["models"]["s"]
+r0 = res10.metrics["parts"]["read0"]["value"]
+ev_se = ev["parts"]["state"]["se"] * scale
+pred = -(1 - s_off) * r0
+print(f"   event check: if only readings in |0> add, 'state' on every shot ~ -(1 - s) x read0 = -(1 - {s_off:.3f}) x "
+      f"{r0:+.5f} = {pred:+.5f}; its error at {COPIES} copies {ev_se:.7f} (run 10: {ev['parts']['state']['se']:.7f} at "
+      f"{COPIES10}); power to reach -3 sigma {nd.cdf(-pred / ev_se - 3):.0%}; with an event seen only in |1> it is ~0")
 share = res10.metrics["clean_share"]
 print("   clean shots at k = 2, 4, 6, 8: " + "; ".join(f"{v} " + ", ".join(f"{share[v][k]:.3f}" for k in sorted(share[v]))
                                                        for v in share))
@@ -115,4 +135,5 @@ for v in F.MSTATE_CLEAN:
     print(f"   {v}: {s:+.6f} +- {e:.6f} ({s / e:+.1f} sigma); at {COPIES} copies the error about {e * scale:.6f}, the "
           f"threshold 3 sigma = {3 * e * scale:.6f} against 0.25 of lam's error {0.25 * se[v] * scale:.7f}")
 print(f"   a family with no slope is blocked with probability {2 * (1 - nd.cdf(3)):.2%}; any of four about "
-      f"{1 - (2 * nd.cdf(3) - 1) ** 4:.1%}")
+      f"{1 - (2 * nd.cdf(3) - 1) ** 4:.1%} (if the true error is 1.1x the windowed one, as the spread of copies "
+      f"suggests: {2 * (1 - nd.cdf(3 / 1.1)):.2%} and {1 - (2 * nd.cdf(3 / 1.1) - 1) ** 4:.1%})")

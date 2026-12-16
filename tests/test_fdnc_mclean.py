@@ -109,6 +109,32 @@ def _event_after_each_reading(p, monkeypatch):
     monkeypatch.setattr(N, "to_stim", to_stim)
 
 
+def _event_seen_only_in_1(p, monkeypatch):
+    """The plan's alternative: after each reading of M an event flips A and B and drops an excited M to |0>; with M in
+    |0> it leaves no mark in M's record (X_A Z_B in rc-z0), with M in |1> it does (X_M X_A Z_B in rc-z1)."""
+    import stim
+
+    import qlab.fdnc.noise as N
+
+    a, m, b = TRIPLE
+    real = N.to_stim
+
+    def to_stim(ops, noise, active):
+        c = real(ops, noise, active)
+        if not any(op[0] == "midz" for op in ops):
+            return c
+        flip_m = ("x", m) in ops  # rc-z1: an X on M before round 1
+        out = stim.Circuit()
+        for inst in c:
+            out.append(inst)
+            if inst.name == "M" and [t.value for t in inst.targets_copy()] == [m]:
+                targets = [stim.target_x(a), stim.target_z(b)]
+                out.append("CORRELATED_ERROR", ([stim.target_x(m)] if flip_m else []) + targets, p)
+        return out
+
+    monkeypatch.setattr(N, "to_stim", to_stim)
+
+
 def test_independent_noise_gives_no_lam():
     res = _run(TUNA_LIKE)
     for v in F.MSTATE_CLEAN:
@@ -147,6 +173,38 @@ def test_a_joint_flip_with_a_flip_of_m_is_not_in_the_clean_shots(monkeypatch):
         assert every["lam"] > 5 * every["lam_se"], (v, every["lam"], every["lam_se"])
     assert res.metrics["verdict"].startswith("NOT STATE-DEPENDENT"), res.metrics["verdict"]
     assert "read0" not in res.metrics["verdict"] and "read1" not in res.metrics["verdict"]
+
+
+def test_an_event_seen_only_in_1_passes_the_clean_reading_but_not_the_event_check(monkeypatch):
+    _event_seen_only_in_1(0.02, monkeypatch)
+    res = _run(TUNA_LIKE, shots=8000)
+    assert re.fullmatch(r"STATE-DEPENDENT: .*; at least 3 sigma: read0", res.metrics["verdict"]), res.metrics["verdict"]
+    check = res.metrics["every_shot"]["event_check"]
+    assert "could explain" in check, check
+    models = res.metrics["every_shot"]["models"]
+    assert abs(models["observed"] - models["event"]) < abs(models["observed"] - models["only_in_0"])
+
+
+def test_event_check_branches():
+    from qlab.fdnc.mclean import _event_check
+
+    assert "does not explain" in _event_check({"state": {"value": -1e-4, "sigma": -3.4, "lower95": -2e-4,
+                                                         "upper95": -4e-5}})
+    assert "could explain" in _event_check({"state": {"value": -1e-5, "sigma": -0.3, "lower95": -8e-5,
+                                                      "upper95": 6e-5}})
+    assert "in between" in _event_check({"state": {"value": -8e-5, "sigma": -2.5, "lower95": -1.5e-4,
+                                                   "upper95": -1e-5}})
+    assert _event_check({"state": {"withheld": ["x"]}}).startswith("not read")
+
+
+def test_too_few_clean_shots_give_no_verdict_not_an_error():
+    bits = F.simulate(PLAN, TRIPLE, TUNA_LIKE, 1500, seed=4)
+    for s, b in zip(PLAN, bits, strict=True):
+        if s.variant == "rc-z1" and s.rounds == 4 and s.instance == 0:
+            b[:, 0] = False  # M's first reading off its state in every shot: no clean shot
+    res = F.analyze(PLAN, bits, TRIPLE, window=512)
+    assert res.metrics["verdict"].startswith("NO VERDICT"), res.metrics["verdict"]
+    assert "rc-z1" not in res.metrics  # not analysed
 
 
 def test_analysis_rejects_incomplete_or_mixed_runs():

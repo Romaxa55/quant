@@ -14,6 +14,7 @@ import numpy as np
 
 from qlab.fdnc.data import _prep_key
 from qlab.fdnc.factorial import _alone_lines, _family_lines, _part_lines, _spam_lines
+from qlab.fdnc.fmt import _sigma
 from qlab.fdnc.mstate import CONTRASTS, _verdict_mstate, _xb_lines
 from qlab.fdnc.readout import _pattern_lines
 from qlab.fdnc.schemas import MSTATE_CLEAN, Setting
@@ -27,13 +28,14 @@ LABELS_EVERY = {"rc-w0": "M waits in |0>", "rc-w1": "M waits in |1>", "rc-z0": "
 CONTRASTS_CLEAN = tuple((key, text, {"rc-" + v[3:]: c for v, c in coef.items()}) for key, text, coef in CONTRASTS)
 RUN10_STATE = -0.00012  # run 10's 'state' by its plan (every shot), docs/kalai/run-10.md
 RUN10_CLEAN = -0.00020  # run 10, exploratory (scripts/fdnc_run10_explore.py): 'state' on the clean shots
+CLEAN_MIN = 1000  # fewer clean shots in a circuit of rc-z0 or rc-z1: the family is blocked, not analysed
 
 
 def clean_shots(s: Setting, arr: np.ndarray) -> np.ndarray:
     """rc-z0, rc-z1: the shots whose record of M equals M's state at every reading; every shot elsewhere."""
     if not s.m_read:
         return np.ones(len(arr), dtype=bool)
-    return (arr[:, :s.n_mid].astype(np.int8) == s.m_pattern[0]).all(axis=1)
+    return (arr[:, :s.n_mid].astype(np.int8) == np.array(s.m_pattern, dtype=np.int8)).all(axis=1)
 
 
 def _share_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Sequence[int], lines: list[str],
@@ -66,22 +68,70 @@ def _between_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: 
                 if norm <= 0:
                     continue
                 inside = between = 0.0
-                for sel in (clean_shots(s, arr), ~clean_shots(s, arr)):
-                    if sel.any():
-                        p, zs, xs = sel.mean(), z[sel].mean(), x[sel].mean()
-                        inside += p * (float(np.mean(z[sel] * x[sel])) - zs * xs)
-                        between += p * (zs - zb) * (xs - xb)
-                rows.append(((float(np.mean(z * x)) - zb * xb) / norm, inside / norm, between / norm))
+                cl = clean_shots(s, arr)
+                if not cl.any() or cl.all():
+                    continue
+                for sel in (cl, ~cl):
+                    p, zs, xs = sel.mean(), z[sel].mean(), x[sel].mean()
+                    inside += p * (float(np.mean(z[sel] * x[sel])) - zs * xs)
+                    between += p * (zs - zb) * (xs - xb)
+                rows.append(((float(np.mean(z * x)) - zb * xb) / norm, inside / norm, between / norm,
+                             float(z[cl].mean() - z[~cl].mean()), float(x[cl].mean() - x[~cl].mean())))
             if len(rows) < 2:
                 continue
             r = np.array(rows)
             se = r.std(axis=0, ddof=1) / math.sqrt(len(r))
             out[v][k] = {"total": float(r[:, 0].mean()), "inside": float(r[:, 1].mean()),
-                         "between": float(r[:, 2].mean()), "between_se": float(se[2]), "circuits": len(r)}
+                         "between": float(r[:, 2].mean()), "between_se": float(se[2]),
+                         "dz": float(r[:, 3].mean()), "dz_se": float(se[3]), "dx": float(r[:, 4].mean()),
+                         "dx_se": float(se[4]), "circuits": len(r)}
         lines.append(f"  {LABELS_EVERY[v]}: " + "   ".join(
             f"k={k}: {d['total']:+.5f} = inside {d['inside']:+.5f} + between {d['between']:+.5f} +- "
             f"{d['between_se']:.5f}" for k, d in out[v].items()))
+        lines.append("    clean less off: <z_A> " + "  ".join(f"k={k}: {d['dz']:+.5f} +- {d['dz_se']:.5f}"
+                                                         for k, d in out[v].items())
+                     + "   <x_B> " + "  ".join(f"k={k}: {d['dx']:+.4f} +- {d['dx_se']:.4f}"
+                                             for k, d in out[v].items()))
     metrics["between"] = out
+
+
+def _event_check(e_parts: dict[str, dict]) -> str:
+    """The plan's reading against an event that reading starts, which drops an excited M to |0> and flips A and B
+    (seen in M's record only in |1>): then every shot of rc-z1 gives as much as every shot of rc-z0, 'state' ~ 0."""
+    r = e_parts.get("state", {})
+    if "value" not in r or not math.isfinite(r.get("sigma", math.nan)):
+        return "not read: 'state' on every shot is withheld or has no finite sigma"
+    if r["sigma"] <= -3:
+        return (f"'state' on every shot {_sigma(r['sigma'], '+')} sigma (needs <= -3): an event seen only in |1> "
+                "does not explain the clean-shot reading alone")
+    if r["lower95"] <= 0 <= r["upper95"]:
+        return (f"'state' on every shot {_sigma(r['sigma'], '+')} sigma, its 95% interval contains 0: an event seen "
+                "only in |1> could explain the clean-shot reading")
+    return f"'state' on every shot {_sigma(r['sigma'], '+')} sigma: in between, no reading"
+
+
+def _models_line(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Sequence[int], parts: dict[str, dict],
+                 e_parts: dict[str, dict], lines: list[str], every: dict) -> None:
+    """Secondary, description: read1 on every shot against two models. Only readings in |0> add, per reading: read1
+    on every shot ~ s x read0 on the clean shots, s = slope over k of the mean number of readings off M's state per
+    shot of rc-z1 (relaxed M read in |0>). An event seen only in |1>: read1 on every shot ~ read0 on every shot."""
+    n_off = []
+    for k in ks:
+        per = [float((arr[:, :s.n_mid].astype(np.int8) != np.array(s.m_pattern, dtype=np.int8)).sum(axis=1).mean())
+               for s, arr in zip(settings, bits, strict=True) if s.variant == "rc-z1" and s.rounds == k]
+        n_off.append(float(np.mean(per)))
+    slope = float(np.polyfit(np.array(ks, dtype=float), np.array(n_off), 1)[0])
+    obs, r0c, r0e = e_parts.get("read1", {}), parts.get("read0", {}), e_parts.get("read0", {})
+    every["models"] = {"off_per_shot": dict(zip(ks, n_off, strict=True)), "s": slope}
+    if not all("value" in r for r in (obs, r0c, r0e)):
+        lines.append(f"  models of read1 on every shot: not computed (a difference is withheld); s = {slope:.3f}")
+        return
+    pred_h, pred_e = slope * r0c["value"], r0e["value"]
+    every["models"].update(observed=obs["value"], observed_se=obs["se"], only_in_0=pred_h, event=pred_e)
+    lines.append(f"  read1 on every shot {obs['value']:+.5f} +- {obs['se']:.5f} (1 sigma); if only readings in |0> add, "
+                 f"per reading: s x read0 (clean) = {slope:.3f} x {r0c['value']:+.5f} = {pred_h:+.5f}; if an event "
+                 f"seen only in |1>: read0 (every shot) = {pred_e:+.5f} (s: readings off M's state per shot of rc-z1, "
+                 "slope over k; " + ", ".join(f"k={k}: {n:.3f}" for k, n in zip(ks, n_off, strict=True)) + ")")
 
 
 def _against(value_lo: float, value_hi: float, ref: float) -> str:
@@ -132,6 +182,11 @@ def _analyze_mclean(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
     clean = [arr[clean_shots(s, arr)] for s, arr in zip(settings, bits, strict=True)]
     curves: dict[str, Mixture] = {}
     for v in MSTATE_CLEAN:  # every family's copies are one circuit: drift between them blocks every reading
+        fewest = min(len(c) for s, c in zip(settings, clean, strict=True) if s.variant == v)
+        if fewest < CLEAN_MIN:
+            blocked[v].append(f"a circuit has only {fewest} clean shots (needs {CLEAN_MIN})")
+            lines.append(f"{LABELS_CLEAN[v]} ({v}): not analysed, a circuit has only {fewest} clean shots")
+            continue
         cur = _family_lines(settings, clean, v, LABELS_CLEAN[v], ks, preps, window, spam_by, True, True, lines,
                             metrics, flags, blocked, notes, lag_bits=bits, lag_slope=True)
         if cur is not None:
@@ -161,16 +216,23 @@ def _analyze_mclean(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
                             e_flags, e_blocked, e_notes, lag_slope=True)
         if cur is not None:
             e_curves[v] = cur
-    e_parts = _part_lines(CONTRASTS_CLEAN[:3], LABELS_EVERY, e_curves, e_flags, e_blocked, lines)
+    e_parts = _part_lines(CONTRASTS_CLEAN[:3], LABELS_EVERY, e_curves, flags + e_flags, e_blocked, lines)
     every["parts"] = e_parts
     r = e_parts.get("state", {})
     if "value" in r:
         reading = _against(r["lower95"], r["upper95"], RUN10_STATE)
         lines.append(f"  state (every shot) 95% [{r['lower95']:.5f}, {r['upper95']:.5f}] against run 10's "
                      f"{RUN10_STATE:+.5f}: {reading}")
-        every["run10"] = {"value": RUN10_STATE, "reading": reading}
-    if e_flags:
-        lines.append("  (every-shot reading would carry: " + "; ".join(e_flags) + ")")
+    else:
+        reading = "not computed: 'state' on every shot is withheld"
+        lines.append(f"  state (every shot): {reading}")
+    every["run10"] = {"value": RUN10_STATE, "reading": reading}
+    if flags or e_flags:
+        lines.append("  (every-shot reading carries: " + "; ".join(flags + e_flags) + ")")
+    _models_line(settings, bits, ks, parts, e_parts, lines, every)
+    every["event_check"] = _event_check(e_parts)
+    lines.append(f"Event check (the plan's second condition for 'confirmed' with STATE-DEPENDENT; every shot): "
+                 f"{every['event_check']}")
     metrics["every_shot"] = every
     r = parts.get("state", {})
     if "value" in r:
