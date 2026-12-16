@@ -58,6 +58,8 @@ Variants:
     rs-*       run 10 (docs/kalai/run-10.md, plan_mstate, mstate.py): run 9's rounds with M in one state in every round,
                waiting (rs-w0, rs-w1) or read in Z (rs-z0, rs-z1), in |0> or |1>: does reading M add the same joint
                part in both states
+    rc-*       run 11 (docs/kalai/run-11.md, plan_mstate(clean=True), mclean.py): run 10's circuits, op for op; the
+               verdict on the shots whose record of M equals its state at every reading (rc-z0, rc-z1)
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -138,6 +140,7 @@ from qlab.fdnc.probe import (
     probe_reading,
     ratio_slope,
 )
+from qlab.fdnc.mclean import _analyze_mclean, clean_shots
 from qlab.fdnc.mstate import _analyze_mstate, _verdict_mstate
 from qlab.fdnc.readout import (
     BASE_LABELS,
@@ -155,6 +158,7 @@ from qlab.fdnc.schemas import (
     MEAS_CYCLES,
     MEASURE,
     MSTATE,
+    MSTATE_CLEAN,
     READOUT_BASE,
     READOUT_Q,
     SIGNS,

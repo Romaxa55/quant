@@ -62,14 +62,17 @@ def _verdict_mstate(parts: dict[str, dict], flags: list[str]) -> str:
 
 
 def _xb_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Sequence[int], lines: list[str],
-              metrics: dict) -> None:
+              metrics: dict, fams: Sequence[str] = MSTATE, labels: dict[str, str] | None = None) -> None:
     """Secondary, description (docs/kalai/run-10.md): B's coherence per round. Per family, the slope over k of
     ln <x_B> (<x_B> per k: the mean over its copies and preparations); the differences read in |1> - read in |0>, waits
     in |1> - waits in |0>, and the first less the second. Errors from a jackknife over copy numbers (every k and
-    preparation of a copy number left out at once), families independent."""
-    per: dict[str, dict[int, dict[int, list[float]]]] = {v: {} for v in MSTATE}
+    preparation of a copy number left out at once), families independent. fams: waiting in |0>, in |1>, read in |0>,
+    in |1>, in that order (run 10's by default; run 11's rc-*)."""
+    labels = LABELS if labels is None else labels
+    w0, w1, z0, z1 = fams
+    per: dict[str, dict[int, dict[int, list[float]]]] = {v: {} for v in fams}
     for s, arr in zip(settings, bits, strict=True):
-        if s.variant in MSTATE:
+        if s.variant in fams:
             _, x = _zx(s, arr, "B")
             per[s.variant].setdefault(s.instance, {}).setdefault(s.rounds, []).append(float(x.mean()))
     ks_arr = np.array(ks, dtype=float)
@@ -81,16 +84,16 @@ def _xb_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Seque
         return float(np.polyfit(ks_arr, np.log(means), 1)[0])
 
     est: dict[str, tuple[float, float]] = {}
-    for v in MSTATE:
+    for v in fams:
         ids = sorted(per[v])
         full = slope(v, None)
         jk = np.array([slope(v, t) for t in ids])
         g = len(ids)
         est[v] = (full, math.sqrt((g - 1) / g * float(((jk - jk.mean()) ** 2).sum())))
-    out: dict = {v: {"slope": est[v][0], "se": est[v][1]} for v in MSTATE}
-    lines.append("  slope of ln <x_B> per round: " + "   ".join(f"{LABELS[v]} {est[v][0]:+.4f} +- {est[v][1]:.4f}"
-                                                               for v in MSTATE))
-    for key, plus, minus in (("read 1-0", "rs-z1", "rs-z0"), ("wait 1-0", "rs-w1", "rs-w0")):
+    out: dict = {v: {"slope": est[v][0], "se": est[v][1]} for v in fams}
+    lines.append("  slope of ln <x_B> per round: " + "   ".join(f"{labels[v]} {est[v][0]:+.4f} +- {est[v][1]:.4f}"
+                                                               for v in fams))
+    for key, plus, minus in (("read 1-0", z1, z0), ("wait 1-0", w1, w0)):
         d, se = est[plus][0] - est[minus][0], math.hypot(est[plus][1], est[minus][1])
         out[key] = {"value": d, "se": se}
         lines.append(f"  {key}: {d:+.4f} +- {se:.4f} (1 sigma, {_sigma(d / se if se > 0 else math.nan, '+')} sigma)")

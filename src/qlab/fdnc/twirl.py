@@ -164,6 +164,26 @@ def _lag(raw: dict[int, list], window: int) -> tuple[float, float]:
     return sum(c / se ** 2 for c, se in parts if se > 0) / w, math.sqrt(1 / w)
 
 
+def _lag_slope(raw: dict[int, list], window: int) -> tuple[float, float]:
+    """Run 11: the slope over k of the next-shot covariance (z with the next shot's x, windowed, per k) divided by
+    <z><x> as y is, weighted least squares over k. A next-shot covariance the same at every k goes into the fit's
+    intercept, not into lam; only its change with k can move lam."""
+    ks, ys, ws = [], [], []
+    for k in sorted(raw):
+        c, se = _windowed_cov([(z[:-1], x[1:]) for z, x in raw[k]], window)
+        zx = float(np.mean([z.mean() * x.mean() for z, x in raw[k]]))
+        if se > 0 and zx > 0:
+            ks.append(float(k))
+            ys.append(c / zx)
+            ws.append((zx / se) ** 2)
+    if len(ks) < 2:
+        return math.nan, math.nan
+    k_arr, y_arr, w_arr = np.array(ks), np.array(ys), np.array(ws)
+    kb = float(np.sum(w_arr * k_arr) / w_arr.sum())
+    sxx = float(np.sum(w_arr * (k_arr - kb) ** 2))
+    return float(np.sum(w_arr * (k_arr - kb) * y_arr) / sxx), math.sqrt(1 / sxx)
+
+
 def _homogeneity(by, preps, ks, name, need) -> tuple[dict[str, tuple[float, float]], list[str], float]:
     """Per-round weight of each preparation alone (its decayed k left out) and the chi^2 p-value of their spread."""
     per, dropped = {}, []
