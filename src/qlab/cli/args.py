@@ -145,6 +145,10 @@ def parser() -> argparse.ArgumentParser:
                         "--reading-qubits qubit read in Z")
     f.add_argument("--reading-qubits", default="", metavar="Q,...",
                    help="--reading: other qubits, not A, M or B, to read in Z, one family each, e.g. 7,3")
+    f.add_argument("--m-state", type=int, default=0, metavar="N",
+                   help="run 10 (docs/kalai/run-10.md), needs --preps 0+,0- and even --rounds: N identical copies per k "
+                        f"and preparation (>= {F.COPIES_MIN}) of run 9's rounds with M in |0> or in |1> in every round, "
+                        "waiting or read in Z")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

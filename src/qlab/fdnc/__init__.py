@@ -55,6 +55,9 @@ Variants:
                window between the barriers varied: rx-idle (A, M, B wait; fx-idle), rx-hm (M read in X; fx-mid), rx-zm
                (M read in Z in the state its pattern gave it, no H), rx-zq<Q> (another qubit Q, left in |0>, read in Z
                while A, M and B wait at the barriers). Which part of reading a qubit gives A and B a joint flip
+    rs-*       run 10 (docs/kalai/run-10.md, plan_mstate, mstate.py): run 9's rounds with M in one state in every round,
+               waiting (rs-w0, rs-w1) or read in Z (rs-z0, rs-z1), in |0> or |1>: does reading M add the same joint
+               part in both states
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -135,6 +138,7 @@ from qlab.fdnc.probe import (
     probe_reading,
     ratio_slope,
 )
+from qlab.fdnc.mstate import _analyze_mstate, _verdict_mstate
 from qlab.fdnc.readout import (
     BASE_LABELS,
     CONTRASTS,
@@ -150,6 +154,7 @@ from qlab.fdnc.schemas import (
     GATE_FILL,
     MEAS_CYCLES,
     MEASURE,
+    MSTATE,
     READOUT_BASE,
     READOUT_Q,
     SIGNS,
@@ -166,6 +171,7 @@ from qlab.fdnc.schemas import (
     circuit,
     plan,
     plan_factorial,
+    plan_mstate,
     plan_readout,
     plan_twirl,
     transpile_options,

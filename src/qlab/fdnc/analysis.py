@@ -14,6 +14,7 @@ from qlab.fdnc.fmt import _down, _sigma, _up
 from qlab.fdnc.schemas import SIGNS, WITNESSES, Setting
 from qlab.fdnc.stats import P_FLAG, Z95, Z95_ONE, _stats
 from qlab.fdnc.factorial import _analyze_factorial
+from qlab.fdnc.mstate import _analyze_mstate
 from qlab.fdnc.readout import _analyze_readout
 from qlab.fdnc.twirl import _analyze_twirl
 from qlab.fdnc.witness import Result, Variant, _bell_parity, _variant, _zx
@@ -41,6 +42,8 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
     if any(s.factorial for s in settings):
         return _analyze_factorial(settings, bits, triple, window)
+    if any(s.mstate for s in settings):
+        return _analyze_mstate(settings, bits, triple, window)
     if any(s.readout for s in settings):
         return _analyze_readout(settings, bits, triple, window)
     if any(s.instance >= 0 for s in settings):
