@@ -63,11 +63,12 @@ def _verdict_mstate(parts: dict[str, dict], flags: list[str]) -> str:
 
 def _xb_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], ks: Sequence[int], lines: list[str],
               metrics: dict, fams: Sequence[str] = MSTATE, labels: dict[str, str] | None = None) -> None:
-    """Secondary, description (docs/kalai/run-10.md): B's coherence per round. Per family, the slope over k of
-    ln <x_B> (<x_B> per k: the mean over its copies and preparations); the differences read in |1> - read in |0>, waits
-    in |1> - waits in |0>, and the first less the second. Errors from a jackknife over copy numbers (every k and
-    preparation of a copy number left out at once), families independent. fams: waiting in |0>, in |1>, read in |0>,
-    in |1>, in that order (run 10's by default; run 11's rc-*)."""
+    """Secondary, description (docs/kalai/run-10.md; runs 11 and 12 with their family names): B's coherence per
+    round. Per family, the slope over k of ln <x_B> (<x_B> per k: the mean over its copies and preparations); the
+    differences read in |1> - read in |0>, waits in |1> - waits in |0>, and the first less the second. Errors from a
+    jackknife over copy numbers (every k and preparation of a copy number left out at once), families independent.
+    fams: waiting in |0>, in |1>, read in |0>, in |1>, in that order (run 10's by default; run 11's rc-*, run 12's
+    rd-*)."""
     labels = LABELS if labels is None else labels
     w0, w1, z0, z1 = fams
     per: dict[str, dict[int, dict[int, list[float]]]] = {v: {} for v in fams}

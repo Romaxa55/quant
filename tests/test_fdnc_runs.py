@@ -100,6 +100,11 @@ def test_resume_shares_one_string_per_outcome():
     sa, sb = got.found[first.name].bitstrings, got.found[twin.name].bitstrings
     assert sa == [format(int(v, 2), f"0{first.num_clbits}b") for v in raw] and sb == sa
     assert sa[0] is sa[2] is sa[4] is sb[0]  # the same object: memory per outcome, not per shot
+    wide = next(qc for qc in exp.circuits if qc.num_clbits != first.num_clbits)
+    got = match_qi_jobs([_rec(first.name, raw=raw), _rec(wide.name, raw=raw)], exp.circuits,
+                        {qc.name: "ok" for qc in exp.circuits})
+    padded = got.found[wide.name].bitstrings[0]
+    assert padded == format(1, f"0{wide.num_clbits}b") != got.found[first.name].bitstrings[0]  # other width
 
 
 def test_resume_refuses_batches_of_another_plan(monkeypatch):

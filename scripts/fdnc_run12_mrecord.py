@@ -37,19 +37,27 @@ def med(a: list) -> str:
 
 
 def rank(a: np.ndarray) -> np.ndarray:
-    return np.argsort(np.argsort(a))
+    """Ranks with ties at their mean rank."""
+    _, inv, counts = np.unique(np.asarray(a, dtype=float), return_inverse=True, return_counts=True)
+    end = np.cumsum(counts)
+    return ((end - counts + end - 1) / 2)[inv]
 
 
 per = []
+unplaced = 0
 for s, arr in zip(settings, bits, strict=True):
     if not s.m_read:
+        continue
+    if s.name not in batch_of:  # sent by the collection itself: not in qi_resumed_from
+        unplaced += 1
         continue
     reads = (arr[:, :s.n_mid].astype(np.int8) == np.array(s.m_pattern, dtype=np.int8)).mean(axis=0)
     per.append({"v": s.variant, "k": s.rounds, "name": s.name, "pos": pos[batch_of[s.name]],
                 "first": float(reads[0]), "ratio": float((reads[-1] / reads[0]) ** (1 / (len(reads) - 1))),
                 "clean": int(mclean.clean_shots(s, arr).sum()), "shots": len(arr)})
 
-print("1. Share of clean shots per circuit")
+print("1. Share of clean shots per circuit" + (f" ({unplaced} circuits without a batch in qi_resumed_from left out)"
+                                                if unplaced else ""))
 for v in (z0, z1):
     for k in sorted({p["k"] for p in per}):
         sh = np.array([p["clean"] / p["shots"] for p in per if p["v"] == v and p["k"] == k])

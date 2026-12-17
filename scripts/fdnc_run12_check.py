@@ -13,9 +13,11 @@ uv run python scripts/fdnc_run12_check.py [run 11's runs/*.json]
 2. Expected precision: run 11's data read as run 12 (rc-* renamed rd-*; with run 12's rule no circuit is dropped, the
    fewest clean shots were 267): the families' lam errors at 64 copies, scaled to 96 (error ~ 1/sqrt(copies)); the
    error of 'state' on the clean shots and the power to reach -3 sigma for a few sizes; the event check: 'state' on
-   every shot if only readings in |0> add, -(1 - s) x read0 (clean), with run 11's read0 and s of the whole run and of
-   its two halves (exploratory, scripts/fdnc_run11_explore.py), its error at 96 copies and the power to reach -3 sigma.
-3. The next-shot check: run 11's slopes over k of the next-shot covariance and their errors, scaled to 96 copies.
+   every shot if only readings in |0> add, the model the code prints (read1 on every shot ~ s x read0 on the clean
+   shots): s x read0 (clean) - read0 (every shot), with run 11's read0 and s of the whole run and of its two halves
+   (exploratory, scripts/fdnc_run11_explore.py), its error at 96 and at 64 copies and the power to reach -3 sigma.
+3. The next-shot check: run 11's slopes over k of the next-shot covariance and their errors, scaled to 96 copies; the
+   chance that a family is blocked if its slope is real: rd-z0 at run 11's slope and at runs 10 and 11 pooled.
 """
 
 import math
@@ -27,6 +29,7 @@ from statistics import NormalDist
 from qlab import fdnc as F
 from qlab.cli.args import parser
 from qlab.cli.build import DEFAULT_WINDOW, _build
+from qlab.fdnc.fmt import _sigma
 
 RUN11 = sys.argv[1] if len(sys.argv) > 1 else "runs/20261217-075253-fdnc_4-2-5-qi_Tuna-9.json"
 RUN = ["fdnc", "--triple", "4,2,5", "--rounds", "2,4,6,8", "--preps", "0+,0-", "--m-state", "96", "--clean-drop",
@@ -35,6 +38,7 @@ TRIPLE = (4, 2, 5)
 SHOTS = 2000
 COPIES, COPIES11 = 96, 64
 S_HALVES = (0.350, 0.540)  # run 11, exploratory: s of batches 1-194 and 195-436
+RUN10_LAG_Z0 = (-0.000003, 0.000024)  # run 10's rs-z0 slope over k of the next-shot covariance (docs/kalai/run-11.md)
 
 args = parser().parse_args(RUN)
 args.experiment = args.command
@@ -140,13 +144,17 @@ print(f"   'state' on the clean shots: error {state_se:.7f} (1 sigma) at {COPIES
 print("   power to reach -3 sigma: " + ", ".join(f"{-e:+.5f}: {nd.cdf(e / state_se - 3):.0%}"
                                                for e in (0.00006, 0.00008, 0.00010, 0.00012, 0.00015, 0.00019)))
 ev = res11.metrics["every_shot"]
-r0 = res11.metrics["parts"]["read0"]["value"]
+r0, r0e = res11.metrics["parts"]["read0"]["value"], ev["parts"]["read0"]["value"]
 ev_se = ev["parts"]["state"]["se"] * scale
 for label, s_off in (("run 11", ev["models"]["s"]), ("run 11, batches 1-194", S_HALVES[0]),
                      ("run 11, batches 195-436", S_HALVES[1])):
-    pred = -(1 - s_off) * r0
-    print(f"   event check, s of {label} = {s_off:.3f}: 'state' on every shot ~ -(1 - s) x read0 = {pred:+.5f}; "
-          f"error at {COPIES} copies {ev_se:.7f}; power to reach -3 sigma {nd.cdf(-pred / ev_se - 3):.0%}")
+    pred = s_off * r0 - r0e
+    print(f"   event check, s of {label} = {s_off:.3f}: 'state' on every shot ~ s x read0 (clean) - read0 (every shot) "
+          f"= {s_off:.3f} x {r0:+.6f} - {r0e:+.6f} = {pred:+.6f}; error at {COPIES} copies {ev_se:.7f}, power to "
+          f"reach -3 sigma {nd.cdf(-pred / ev_se - 3):.0%}; at {COPIES11} copies "
+          f"{nd.cdf(-pred / ev['parts']['state']['se'] - 3):.0%}")
+print(f"   run 11's observed 'state' on every shot {ev['parts']['state']['value']:+.7f}: power at {COPIES} copies "
+      f"{nd.cdf(-ev['parts']['state']['value'] / ev_se - 3):.0%}")
 print(f"   (run 11's own error of 'state' on every shot {ev['parts']['state']['se']:.7f} at {COPIES11} copies; with an "
       "event seen only in |1> it is ~0)")
 share = res11.metrics["clean_share"]
@@ -156,7 +164,17 @@ print("   clean shots at k = 2, 4, 6, 8: "
 print(f"\n3. Next-shot check (slope over k of the next-shot covariance), run 11 and scaled to {COPIES} copies:")
 for v in F.MSTATE_DROP:
     s, e = res11.metrics[v]["lag_slope"], res11.metrics[v]["lag_slope_se"]
-    print(f"   {v}: {s:+.6f} +- {e:.6f} ({s / e:+.1f} sigma); at {COPIES} copies the error about {e * scale:.6f}, the "
-          f"threshold 3 sigma = {3 * e * scale:.6f} against 0.25 of lam's error {0.25 * se[v] * scale:.7f}")
+    print(f"   {v}: {s:+.6f} +- {e:.6f} ({_sigma(s / e, '+')} sigma); at {COPIES} copies the error about "
+          f"{e * scale:.6f}, the threshold 3 sigma = {3 * e * scale:.6f} against 0.25 of lam's error "
+          f"{0.25 * se[v] * scale:.7f}")
 print(f"   a family with no slope is blocked with probability {2 * (1 - nd.cdf(3)):.2%}; any of four about "
       f"{1 - (2 * nd.cdf(3) - 1) ** 4:.1%}")
+s11, e11 = res11.metrics["rd-z0"]["lag_slope"], res11.metrics["rd-z0"]["lag_slope_se"]
+w10, w11 = RUN10_LAG_Z0[1] ** -2, e11 ** -2
+pooled = (RUN10_LAG_Z0[0] * w10 + s11 * w11) / (w10 + w11)
+pooled_se = (w10 + w11) ** -0.5
+e96 = e11 * scale
+for label, true in (("run 11's", s11), (f"runs 10 and 11 pooled ({pooled:+.7f} +- {pooled_se:.7f})", pooled)):
+    z = abs(true) / e96
+    print(f"   if rd-z0's slope is real, at {label} value: {z:.2f} of its error at {COPIES} copies; blocked with "
+          f"probability {(1 - nd.cdf(3 - z)) + nd.cdf(-3 - z):.0%}")

@@ -110,7 +110,8 @@ uv run python scripts/fdnc_run11_submit_missing.py <файл с номерами
 uv run python scripts/fdnc_run11_verify.py runs/20261217-075253-fdnc_4-2-5-qi_Tuna-9.json   # одиннадцатый прогон: сверка происхождения с сервером QI (нужен вход в QI)
 uv run python scripts/fdnc_run11_explore.py  # одиннадцатый прогон: разведка после данных (запись M по ходу прогона, анализ без порога)
 uv run python scripts/fdnc_run12_check.py    # двенадцатый прогон: проверка схем и правила снятия до запуска, ожидаемая точность (~10 мин)
-uv run python scripts/fdnc_run12_send.py <файл номеров пакетов> [--dry-run]   # двенадцатый прогон: отправка без скачивания выстрелов (нужен вход в QI)
+uv run python scripts/fdnc_run12_send.py <файл номеров пакетов> [--dry-run | --orphans [--add]]   # двенадцатый прогон: отправка без скачивания выстрелов, поиск сирот (нужен вход в QI)
+uv run python scripts/fdnc_run12_verify.py runs/<файл прогона>.json --frozen <время PR> [--discarded <файл>.discarded]   # двенадцатый прогон: сверка происхождения (нужен вход в QI)
 uv run python scripts/fdnc_run12_mrecord.py runs/<файл прогона>.json   # двенадцатый прогон: как M держал |1⟩ по ходу прогона (вторичное)
 uv run python scripts/fdnc_sign_check.py   # теорема о знаке на модели
 uv run qlab fdnc --triple 0,1,4 --rounds 1,2,4,8 --preps 0+,0- --phase-robust-bell --twirl 32 --copies 16 -s 8192 -t qi:Tuna-9   # шестой прогон

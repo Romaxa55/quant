@@ -282,9 +282,11 @@ def _analyze_mclean(settings: Sequence[Setting], bits: Sequence[np.ndarray], tri
                          + "  ".join(f"k={k}: {share[k]:.3f}" for k in ks))
             worst = max(ks, key=lambda k: share[k])
             if share[worst] > DROP_SHARE:
-                blocked[v].append(f"{share[worst]:.0%} of its copies dropped at k={worst} (at most {DROP_SHARE:.0%})")
-                lines.append(f"{labels[v]} ({v}): not analysed, {share[worst]:.0%} of its copies dropped at "
-                             f"k={worst}")
+                n_k = len({n for kk, n in dropped if kk == worst})
+                n_all = len({s.instance for s in settings if s.variant == v and s.rounds == worst})
+                why = f"{n_k} of {n_all} copies ({share[worst]:.1%}) dropped at k={worst} (more than {DROP_SHARE:.0%})"
+                blocked[v].append(why)
+                lines.append(f"{labels[v]} ({v}): not analysed, {why}")
                 continue
             keep = [not (s.variant == v and (s.rounds, s.instance) in dropped) for s in settings]
             use_s = [s for s, k in zip(settings, keep, strict=True) if k]
