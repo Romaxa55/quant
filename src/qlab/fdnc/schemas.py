@@ -48,6 +48,10 @@ MSTATE = ("rs-w0", "rs-w1", "rs-z0", "rs-z1")
 # Run 11 (docs/kalai/run-11.md): run 10's circuits, op for op, under other names; the verdict is read on the shots whose
 # record of M equals M's state at every reading (rc-z0, rc-z1; rc-w0 and rc-w1 have no record and keep every shot).
 MSTATE_CLEAN = ("rc-w0", "rc-w1", "rc-z0", "rc-z1")
+# Run 12 (docs/kalai/run-12.md): the same circuits again, under other names; the verdict on the clean shots as in run
+# 11, but a circuit of rd-z0 or rd-z1 with few clean shots is dropped (with its copy in the other preparation)
+# instead of blocking its family.
+MSTATE_DROP = ("rd-w0", "rd-w1", "rd-z0", "rd-z1")
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,8 @@ class Setting:
             raise ValueError(f"{self.variant!r}: run 10's families are {MSTATE}")
         if self.variant.startswith("rc-") and self.variant not in MSTATE_CLEAN:
             raise ValueError(f"{self.variant!r}: run 11's families are {MSTATE_CLEAN}")
+        if self.variant.startswith("rd-") and self.variant not in MSTATE_DROP:
+            raise ValueError(f"{self.variant!r}: run 12's families are {MSTATE_DROP}")
 
     @property
     def name(self) -> str:
@@ -106,18 +112,18 @@ class Setting:
 
     @property
     def readout(self) -> bool:
-        """One of run 9's, 10's or 11's families: run 8's rounds without the CX, the window between barriers varied."""
-        return self.variant.startswith(("rx-", "rs-", "rc-"))
+        """One of runs 9-12's families: run 8's rounds without the CX, the window between barriers varied."""
+        return self.variant.startswith(("rx-", "rs-", "rc-", "rd-"))
 
     @property
     def mstate(self) -> bool:
-        """One of run 10's (MSTATE) or run 11's (MSTATE_CLEAN) families: M in one state in every round, read in Z or
-        waiting."""
-        return self.variant in MSTATE or self.variant in MSTATE_CLEAN
+        """One of run 10's (MSTATE), run 11's (MSTATE_CLEAN) or run 12's (MSTATE_DROP) families: M in one state in
+        every round, read in Z or waiting."""
+        return self.variant in MSTATE or self.variant in MSTATE_CLEAN or self.variant in MSTATE_DROP
 
     @property
     def m_read(self) -> bool:
-        """Runs 10, 11: M is read in Z in every round (rs-z0, rs-z1, rc-z0, rc-z1)."""
+        """Runs 10-12: M is read in Z in every round (rs-z0, rs-z1, rc-z0, rc-z1, rd-z0, rd-z1)."""
         return self.mstate and self.variant[3] == "z"
 
     @property
@@ -148,7 +154,8 @@ class Setting:
         multiple of 2^(k-1) the copies run through every pattern equally often, so the covariance between copies is that
         of independent fair bits per round, as with M measured, not of a sample of them (plan_factorial checks the
         multiple). In fx-gate-mid and fx-mid M's state is the outcome of its last measurement, different in every
-        shot. Runs 10, 11 (MSTATE, MSTATE_CLEAN): the family's state in every round, the same in every copy."""
+        shot. Runs 10-12 (MSTATE, MSTATE_CLEAN, MSTATE_DROP): the family's state in every round, the same in every
+        copy."""
         if self.mstate:
             return (int(self.variant[-1]),) * self.rounds
         if self.variant not in ("fx-gate", "fx-idle") and not (self.readout and not self.mid_measured):
@@ -333,11 +340,14 @@ def plan_readout(rounds: Iterable[int], copies: int, qubits: Iterable[int] = (),
 
 
 def plan_mstate(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[int]] = ((0, 0), (0, 1)),
-                seed: int | None = 2026, clean: bool = False) -> list[Setting]:
+                seed: int | None = 2026, clean: bool = False, drop: bool = False) -> list[Setting]:
     """Run 10 (docs/kalai/run-10.md): `copies` identical copies per k and preparation of rs-w0, rs-w1, rs-z0 and rs-z1
     (M in |0> or |1> in every round, waiting or read in Z), as many copies of spam, shuffled together so that drift
     between circuits hits every family alike. Even k only (B's fixed echo, as in run 9), A=|0> only. clean: run 11
-    (docs/kalai/run-11.md), the same circuits named rc-* (the verdict on the shots with a clean record of M)."""
+    (docs/kalai/run-11.md), the same circuits named rc-* (the verdict on the shots with a clean record of M). drop: run
+    12 (docs/kalai/run-12.md), the same circuits named rd-* (as run 11, a circuit with few clean shots dropped)."""
+    if clean and drop:
+        raise ValueError("clean (run 11) and drop (run 12) name the same circuits differently: pick one")
     rounds = sorted(set(rounds))
     preps = tuple(sorted({(int(sa), int(sb)) for sa, sb in preps}))
     if len(preps) < 2 or any(p not in SIGNS for p in preps) or any(sa for sa, _ in preps):
@@ -348,7 +358,8 @@ def plan_mstate(rounds: Iterable[int], copies: int, preps: Iterable[Sequence[int
     if copies < COPIES_MIN:
         raise ValueError(f"need at least {COPIES_MIN} copies per cell: the error comes from their spread")
     out = [Setting("spam", 0, sa, sb, instance=t) for t in range(copies) for sa, sb in preps]
-    out += [Setting(v, k, sa, sb, instance=t) for v in (MSTATE_CLEAN if clean else MSTATE) for k in rounds
+    out += [Setting(v, k, sa, sb, instance=t) for v in (MSTATE_DROP if drop else MSTATE_CLEAN if clean else MSTATE)
+            for k in rounds
             for sa, sb in preps
             for t in range(copies)]
     if seed is not None:

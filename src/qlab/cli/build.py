@@ -78,7 +78,7 @@ def _build(args) -> X.Experiment:
                           16 if args.copies is None else args.copies, args.twirl_window_a, args.probe or 0,
                           tuple(_ints(args.probe_rounds)) if args.probe_rounds else (), args.factorial or 0,
                           args.reading or 0, tuple(_ints(args.reading_qubits)) if args.reading_qubits else (),
-                          args.m_state or 0, bool(args.clean_record))
+                          args.m_state or 0, bool(args.clean_record), bool(getattr(args, "clean_drop", False)))
     raise SystemExit(f"unknown experiment {args.experiment}")
 
 

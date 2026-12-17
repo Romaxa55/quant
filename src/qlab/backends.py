@@ -216,8 +216,14 @@ def match_qi_jobs(records: Sequence[QIJobRecord], circuits: Sequence[QuantumCirc
     foreign: list[str] = []
     rejected = 0
 
+    formatted: dict[tuple[str, int], str] = {}  # one string per outcome: 32768 shots hold at most 2^width of them
+
     def bits(value: str, name: str) -> str:
-        return format(int(value, 2), f"0{width[name]}b")
+        key = (value, width[name])
+        out = formatted.get(key)
+        if out is None:
+            out = formatted[key] = format(int(value, 2), f"0{width[name]}b")
+        return out
 
     for r in records:
         where = f"batch {r.batch} job {r.job}"
@@ -260,6 +266,7 @@ def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit
 
     async def fetch() -> list[QIJobRecord]:
         records: list[QIJobRecord] = []
+        shared: dict[str, str] = {}  # one string object per outcome, not per shot (the memory of a long run)
         async with ApiClient(config()) as client:
             batch_api, jobs_api = BatchJobsApi(client), JobsApi(client)
             files_api, results_api = FilesApi(client), ResultsApi(client)
@@ -277,7 +284,8 @@ def fetch_qi_batches(batch_ids: Sequence[int], circuits: Sequence[QuantumCircuit
                         res = await PageReader().get_all(results_api.read_results_by_job_id_results_job_job_id_get,
                                                          job_id=job.id)
                         if res:
-                            rec.results, rec.raw = dict(res[0].results), list(res[0].raw_data or [])
+                            rec.results = dict(res[0].results)
+                            rec.raw = [shared.setdefault(v, v) for v in res[0].raw_data or []]
                     records.append(rec)
         return records
 

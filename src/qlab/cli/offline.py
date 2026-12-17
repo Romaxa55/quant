@@ -205,11 +205,12 @@ def _fdnc_from_run(args) -> int:
     try:
         if args.phase_robust_bell or args.mid_barrier or args.mid_only or args.twirl or args.copies is not None \
                 or args.twirl_window_a != "IXYZ" or args.probe is not None or args.probe_rounds or args.factorial \
-                or args.reading or args.reading_qubits or args.m_state or args.clean_record:
+                or args.reading or args.reading_qubits or args.m_state or args.clean_record \
+                or getattr(args, "clean_drop", False):
             raise ValueError("--phase-robust-bell, --mid-barrier, --mid-only, --twirl, --copies, --twirl-window-a, "
-                             "--probe, --probe-rounds, --factorial, --reading, --reading-qubits, --m-state and "
-                             "--clean-record choose the circuits of a new run; a saved run is analysed with the circuits "
-                             "it has")
+                             "--probe, --probe-rounds, --factorial, --reading, --reading-qubits, --m-state, "
+                             "--clean-record and --clean-drop choose the circuits of a new run; a saved run is "
+                             "analysed with the circuits it has")
         settings, bits, triple, data = F.load_run(path)
         window = _window(args, data["meta"].get("window", DEFAULT_WINDOW))
         note = None

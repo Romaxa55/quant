@@ -60,6 +60,9 @@ Variants:
                part in both states
     rc-*       run 11 (docs/kalai/run-11.md, plan_mstate(clean=True), mclean.py): run 10's circuits, op for op; the
                verdict on the shots whose record of M equals its state at every reading (rc-z0, rc-z1)
+    rd-*       run 12 (docs/kalai/run-12.md, plan_mstate(drop=True), mclean.py): the same circuits again, the verdict
+               as in run 11, but a circuit of rd-z0 or rd-z1 with few clean shots is dropped with its copy in the
+               other preparation instead of blocking the family
 
 Preparations: all four (A in |0>,|1> x target in |+>,|->) by default; `preps` restricts both the circuits and the
 analysis, e.g. to A=|0>, which cannot relax.
@@ -159,6 +162,7 @@ from qlab.fdnc.schemas import (
     MEASURE,
     MSTATE,
     MSTATE_CLEAN,
+    MSTATE_DROP,
     READOUT_BASE,
     READOUT_Q,
     SIGNS,

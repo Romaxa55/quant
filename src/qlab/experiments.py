@@ -173,7 +173,7 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
          mid_barrier: bool = False, mid_only: bool = False, twirl: int = 0, copies: int = 16,
          twirl_window_a: str = "IXYZ", probe: int = 0, probe_rounds: tuple[int, ...] = (),
          factorial: int = 0, reading: int = 0, reading_qubits: tuple[int, ...] = (), m_state: int = 0,
-         clean_record: bool = False) -> Experiment:
+         clean_record: bool = False, clean_drop: bool = False) -> Experiment:
     """Kalai's fully depolarizing noise conjecture: joint noise on a pair that never interacted.
 
     mid_barrier: the mediated witness with and without a barrier before M's measurement, no direct gate.
@@ -192,6 +192,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
     in one state in every round, |0> or |1>, waiting or read in Z; A=|0> only, even k only, no Bell circuits.
     clean_record (with m_state): run 11 (docs/kalai/run-11.md), the same circuits named rc-*; the verdict on the shots
     whose record of M equals its state at every reading.
+    clean_drop (with m_state): run 12 (docs/kalai/run-12.md), the same circuits named rd-*; the verdict as in run 11,
+    but a circuit with few clean shots is dropped with its pair instead of blocking its family.
     """
     triple = F.check_triple(triple)
     if sum((mid_barrier, mid_only, twirl > 0, factorial > 0, reading > 0, m_state > 0)) > 1:
@@ -205,6 +207,11 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         raise ValueError("--m-state has no CX and no Bell circuits: drop --phase-robust-bell")
     if clean_record and not m_state:
         raise ValueError("--clean-record goes with --m-state")
+    if clean_drop and not m_state:
+        raise ValueError("--clean-drop goes with --m-state")
+    if clean_record and clean_drop:
+        raise ValueError("--clean-record (run 11) and --clean-drop (run 12) name the same circuits differently: "
+                         "pick one")
     if any(q in triple for q in reading_qubits):
         raise ValueError(f"--reading-qubits {list(reading_qubits)}: the qubits read must not be A, M or B {triple}")
     for on, flag in ((mid_barrier, "--mid-barrier"), (mid_only, "--mid-only"), (twirl > 0, "--twirl"),
@@ -218,7 +225,8 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
         raise ValueError("--twirl-window-a goes with --twirl")
     if (probe or probe_rounds) and not twirl:
         raise ValueError("--probe goes with --twirl")
-    settings = (F.plan_mstate(rounds, m_state, preps=preps, seed=2027 if clean_record else 2026, clean=clean_record)
+    settings = (F.plan_mstate(rounds, m_state, preps=preps, seed=2028 if clean_drop else 2027 if clean_record else 2026,
+                              clean=clean_record, drop=clean_drop)
                 if m_state
                 else F.plan_readout(rounds, reading, reading_qubits, preps=preps) if reading
                 else F.plan_factorial(rounds, factorial, preps=preps) if factorial
@@ -268,22 +276,31 @@ def fdnc(triple: tuple[int, int, int], rounds: list[int], window: int = 4096,
                             "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                             "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
     if m_state:
-        fams = F.MSTATE_CLEAN if clean_record else F.MSTATE
-        extra["witness"] = (f"run {11 if clean_record else 10}: {m_state} identical untwirled copies per k and "
+        fams = F.MSTATE_DROP if clean_drop else F.MSTATE_CLEAN if clean_record else F.MSTATE
+        extra["witness"] = (f"run {12 if clean_drop else 11 if clean_record else 10}: {m_state} identical untwirled "
+                            "copies per k and "
                             f"preparation of {', '.join(fams)} (no CX; M in |0> or in |1> in every round, an X on M "
                             f"before round 1 for |1>; in the window between the barriers A, M, B wait {F.MEAS_CYCLES} "
                             "cycles, or M is read in Z; a fixed echo of B, X in every even round); spam copies; no Bell "
                             "circuits, no direct gate")
-        if clean_record:
+        if clean_record or clean_drop:
             extra["witness"] += ("; the verdict on the shots whose record of M equals its state at every reading "
                                  "(M waiting keeps every shot)")
+        if clean_drop:
+            extra["witness"] += (f"; a circuit of M read in Z with fewer than {F.mclean.DROP_MIN} clean shots is "
+                                 "dropped with its copy in the other preparation, a family with more than "
+                                 f"{F.mclean.DROP_SHARE:.0%} of its copies dropped at some k is blocked")
         extra["m_state"] = {"copies": m_state, "meas_cycles": F.MEAS_CYCLES, "gate_fill": F.GATE_FILL,
                             "m_patterns": {s.name: "".join(map(str, s.m_pattern)) for s in settings if s.m_pattern},
                             "e_patterns": {s.name: "".join(map(str, s.e_pattern)) for s in settings if s.e_pattern}}
-        if clean_record:
+        if clean_record or clean_drop:
             extra["m_state"]["clean_record"] = True
-    title = ("does reading M add a joint part while M stays in |1>: the verdict on the shots with a clean record of M"
-             if clean_record
+        if clean_drop:
+            extra["m_state"]["drop"] = {"min_clean": F.mclean.DROP_MIN, "max_share": F.mclean.DROP_SHARE}
+    title = ("does reading M add a joint part while M stays in |1>: run 11 again, a circuit with few clean shots "
+             "dropped, not its family" if clean_drop
+             else "does reading M add a joint part while M stays in |1>: the verdict on the shots with a clean record "
+             "of M" if clean_record
              else "does reading M add the same joint part with M in |0> as in |1>" if m_state
              else "what in reading a qubit gives A and B joint flips: M read in X or Z, another qubit read, or waiting"
              if reading
