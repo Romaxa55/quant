@@ -48,16 +48,13 @@ unplaced = 0
 for s, arr in zip(settings, bits, strict=True):
     if not s.m_read:
         continue
-    if s.name not in batch_of:  # sent by the collection itself: not in qi_resumed_from
-        unplaced += 1
-        continue
+    unplaced += s.name not in batch_of  # sent by the collection itself: not in qi_resumed_from, left out of part 2
     reads = (arr[:, :s.n_mid].astype(np.int8) == np.array(s.m_pattern, dtype=np.int8)).mean(axis=0)
-    per.append({"v": s.variant, "k": s.rounds, "name": s.name, "pos": pos[batch_of[s.name]],
+    per.append({"v": s.variant, "k": s.rounds, "name": s.name, "pos": pos.get(batch_of.get(s.name)),
                 "first": float(reads[0]), "ratio": float((reads[-1] / reads[0]) ** (1 / (len(reads) - 1))),
                 "clean": int(mclean.clean_shots(s, arr).sum()), "shots": len(arr)})
 
-print("1. Share of clean shots per circuit" + (f" ({unplaced} circuits without a batch in qi_resumed_from left out)"
-                                                if unplaced else ""))
+print("1. Share of clean shots per circuit")
 for v in (z0, z1):
     for k in sorted({p["k"] for p in per}):
         sh = np.array([p["clean"] / p["shots"] for p in per if p["v"] == v and p["k"] == k])
@@ -68,7 +65,9 @@ low = sorted((p for p in per if p["clean"] < mclean.DROP_MIN), key=lambda p: p["
 print(f"  under {mclean.DROP_MIN} clean shots: " + ("; ".join(f"{p['name']} {p['clean']} (batch position {p['pos']})"
                                                              for p in low) or "none"))
 
-print(f"\n2. M's record by batch position (1..{len(order)}), medians over the circuits in each bin")
+print(f"\n2. M's record by batch position (1..{len(order)}), medians over the circuits in each bin"
+      + (f" ({unplaced} circuits without a batch in qi_resumed_from left out)" if unplaced else ""))
+per = [p for p in per if p["pos"] is not None]
 print(f"   positions | {z1} circuits, 1 at the first reading, per-reading ratio, clean share at k=8 (n) "
       f"| {z0} clean share at k=8 (n)")
 edges = np.linspace(0, len(order), NBIN + 1).round().astype(int)

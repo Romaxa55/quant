@@ -14,12 +14,17 @@ after the plan was frozen on GitHub (--frozen: when the PR with the plan's commi
 this account on Tuna-9 created between the first and the last batch of the run that the run file does not list, with
 how many of its circuits belong to this run: allowed are a batch never queued ('planned', all its jobs 'planned') and
 a batch in the --discarded file (scripts/fdnc_run12_send.py's <ids file>.discarded) whose every circuit the run read
-from an earlier batch. Exit 1 and a line PROVENANCE FAILED if a check fails. Outcomes are not printed.
+from another batch, at least one from an earlier one (the send script discards a batch with a circuit finished in an
+earlier batch and sends its other circuits again, so those come later and are left out of the plan-order test).
+--frozen needs a time zone (e.g. 2026-12-17T07:31:54Z); --discarded is required when that file exists. Exit 1 and a
+line PROVENANCE FAILED if a check fails. Outcomes are not printed.
 """
 
 import asyncio
+import importlib.util
 import json
 import sys
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -33,7 +38,10 @@ argv = sys.argv[1:]
 if len(argv) not in (3, 5) or argv[1] != "--frozen" or (len(argv) == 5 and argv[3] != "--discarded"):
     raise SystemExit(__doc__)
 PATH = argv[0]
-FROZEN = datetime.fromisoformat(argv[2].replace("Z", "+00:00")).astimezone(timezone.utc)
+_frozen = datetime.fromisoformat(argv[2].replace("Z", "+00:00"))
+if _frozen.tzinfo is None:
+    raise SystemExit("--frozen needs a time zone, e.g. 2026-12-17T07:31:54Z")
+FROZEN = _frozen.astimezone(timezone.utc)
 DISCARDED = set()
 if len(argv) == 5:
     with open(argv[4]) as f:
@@ -104,6 +112,12 @@ print("meta qi_resumed_from:", len(resumed), "circuits from", len(read), "batche
 # A circuit whose earlier job failed, was cancelled, ran another file or lacked per-shot data was sent again later
 # (match_qi_jobs notes "...; it will be submitted again"): leave those out, the rest keep the plan's order.
 resent = {n.split(": ", 1)[1].split(" ", 1)[0] for n in res.notes if "submitted again" in n}
+if DISCARDED:  # circuits of a discarded batch that were sent again come after later circuits of the plan
+    _spec = importlib.util.spec_from_file_location("run11_submit",
+                                                   Path(__file__).with_name("fdnc_run11_submit_missing.py"))
+    run11 = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(run11)
+    resent |= {r.name for r in run11.list_jobs(sorted(DISCARDED), backend_type_id)}
 idx = [batches.index(src[n]) for n in names if n in src and n not in resent]
 print("circuits ran in the plan's order (no circuit sent twice):", check("plan order", idx == sorted(idx)),
       f"| sent again after a failed job: {len(resent)}")
@@ -153,11 +167,12 @@ async def batch_times(ids):
             # A connection that broke while a batch was being created can leave it 'planned': never queued, never
             # run, so its circuits did not run twice.
             never_queued = status == "planned" and all(getattr(j.status, "value", j.status) == "planned" for j in jobs)
-            # A batch discarded by the send script's rule: every circuit of it was read from an earlier batch.
-            duplicate = b.id in DISCARDED and all(n in src and src[n] < b.id for n in got_names)
+            # A batch discarded by the send script's rule: every circuit read from another batch, one from an earlier.
+            read_from = [src[n] for n in got_names if n in src]
+            duplicate = (b.id in DISCARDED and len(read_from) == len(got_names) and any(x < b.id for x in read_from))
             print(f"  not in the run file: batch {b.id}, created {b.created_on}, {status}, {len(jobs)} jobs, "
                   f"{hits} of them circuits of this run{', created but never queued' if never_queued else ''}"
-                  f"{', discarded: every circuit read from an earlier batch' if duplicate else ''}")
+                  f"{', discarded: its circuits read from other batches' if duplicate else ''}")
             check(f"batch {b.id} holds circuits of this run", hits == 0 or never_queued or duplicate)
         print(f"batches of this account on Tuna-9 created between the first and the last batch of the run and not "
               f"in the run file: {len(unlisted)} (listing in order: {ordered}, pages read {page - 1})")

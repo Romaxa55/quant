@@ -4,7 +4,7 @@ uv run python scripts/fdnc_run12_send.py <file for the comma-separated batch ids
 uv run python scripts/fdnc_run12_send.py <file> --orphans [--add]
 
 Run 11 sent most of its circuits this way after two breaks (scripts/fdnc_run11_submit_missing.py): at most 5 of our
-batches in Tuna-9's queue at once, about 21.5 s per circuit with the queue against 31-36 s for qlab's own path (one
+batches in Tuna-9's queue at once, about 21.5 s per circuit with the queue against 25-36 s for qlab's own path (one
 batch at a time), and nothing held in memory while it runs. Run 12 is sent this way from the start. The file lists the
 batches created so far (empty or missing at the start); each new batch id is written to it (atomically) as soon as the
 batch exists. A rerun after a break reads the jobs of the listed batches (circuit name, status and the cQASM file, no
@@ -14,7 +14,8 @@ checked against what the code builds for the plan's command. At the end it waits
 or running (the test the collection applies). Then the plan's command with --qi-batches <the ids in the file> downloads
 every circuit, saves the run and prints the analysis. Outcomes are not read here.
 
---dry-run stops after counting what would be sent (and what would be discarded, below); it changes no file.
+--dry-run stops after counting what would be sent (and what would be discarded, below); it writes no batch ids (only
+the lock file).
 
 Breaks, by the plan (docs/kalai/run-12.md, "Прогон"):
 - A circuit finished with the code's file in two batches (a batch created during a network error, found and listed
@@ -193,6 +194,11 @@ def main() -> int:
         if records is None:
             say("error: could not read the batches")
             return 2
+    alien = sorted({r.name for r in records if r.name not in names})
+    if alien:  # before any file is rewritten
+        say(f"error: {len(alien)} circuits this experiment does not have in the listed batches (e.g. {alien[0]!r}): "
+            "not sending, look by hand")
+        return 3
     discard = duplicates(records, names, expected)
     if discard:
         say(f"circuits finished in two batches: the later batches {', '.join(map(str, discard))} are discarded "
@@ -330,6 +336,24 @@ def main() -> int:
                 say(why)
                 last = why
             time.sleep(run9.POLL_S)
+    # A pair of batches with the same circuit may finish while waiting (one was still queued at the start): look again.
+    for attempt in range(1, READ_TRIES + 1):
+        try:
+            final = run11.list_jobs(read_ids(path), backend.id)
+            break
+        except TargetError as exc:
+            say(f"error: reading the batches: {exc}")
+            return 3
+        except Exception as exc:
+            say(f"reading the batches failed ({type(exc).__name__}: {str(exc)[:200]}), attempt {attempt}")
+            run9.status(backend)
+            time.sleep(run9.POLL_S)
+    else:
+        say("error: could not read the batches after waiting")
+        return 2
+    if duplicates(final, names, expected):
+        say("a circuit finished in two listed batches: run this script again (it discards the later batch)")
+        return 2
     say(f"every batch finished; collect with qlab fdnc ... --qi-batches $(cat {path})")
     return 0
 
