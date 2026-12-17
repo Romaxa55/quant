@@ -25,6 +25,7 @@ from qlab.fdnc.twirl import (
     _fit_fixed,
     _homogeneity,
     _lag,
+    _lag_slope,
     _mixture_curve,
     _reading,
     _slope_dof,
@@ -369,10 +370,15 @@ def _spam_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], window:
 def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: str, label: str, ks: Sequence[int],
                   preps: Sequence[tuple[int, int]], window: int, spam_by: dict, same_circuit: bool, drift_flag: bool,
                   lines: list[str], metrics: dict, flags: list[str], blocked: dict[str, list[str]],
-                  notes: dict[str, list[str]]) -> Mixture | None:
+                  notes: dict[str, list[str]], lag_bits: Sequence[np.ndarray] | None = None,
+                  lag_slope: bool = False) -> Mixture | None:
     """One family of a run of copies (runs 8, 9): the mixture of its copies, its checks and its lines. same_circuit:
-    its copies are one circuit (their spread is drift); drift_flag: drift between them blocks every reading."""
+    its copies are one circuit (their spread is drift); drift_flag: drift between them blocks every reading.
+    lag_bits: the shots the next-shot covariance is taken from where bits keep only some of them (run 11: every shot,
+    consecutive in time). lag_slope (run 11): the family is blocked on the next-shot covariance's slope over k (more
+    than LAG_SIGMA sigma and more than DRIFT_RELEVANT of lam's error), not on its level."""
     by, raw = _family(settings, bits, v, window)
+    raw_lag = raw if lag_bits is None else _family(settings, lag_bits, v, window)[1]
     try:
         cur = _mixture_curve({**by, **spam_by}, preps, [0, *ks], label, COPIES_MIN)
     except ValueError as exc:
@@ -380,7 +386,8 @@ def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: st
         lines.append(f"{label} ({v}): no usable fit: {exc}")
         return None
     per, dropped, homog_p = _homogeneity(by, preps, ks, label, COPIES_MIN)
-    lag, lag_se = _lag(raw, window)
+    lag, lag_se = _lag(raw_lag, window)
+    ls, ls_se = _lag_slope(raw_lag, window) if lag_slope else (math.nan, math.nan)
     pos = [k for k in ks if k >= 1]
     d = _fit_fixed(pos, cur.between, cur.between_se, cur.shot_se)
     dsig = _t_sig(d.slope, d.slope_se, _slope_dof(pos, cur.between_se, cur.shot_se, cur.instances))
@@ -391,7 +398,9 @@ def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: st
                  + "  ".join(f"k={k}: {cur.zx[k]:.3f}" for k in sorted(cur.zx)))
     lines.append("    per preparation " + "  ".join(f"{key}: {val:+.5f}" for key, (val, _) in per.items())
                  + f"   homogeneity p = {homog_p:.2g}   next-shot covariance {lag:+.5f} +- {lag_se:.5f}"
-                 f"   {'drift' if same_circuit else 'spread of the copies (they differ by pattern)'} between "
+                 + (f", its slope over k {ls:+.6f} +- {ls_se:.6f} ({_sigma(ls / ls_se, '+')} sigma)" if lag_slope
+                    and ls_se > 0 else ", its slope over k not computed" if lag_slope else "")
+                 + f"   {'drift' if same_circuit else 'spread of the copies (they differ by pattern)'} between "
                  f"circuits {d.slope:+.5f} +- {d.slope_se:.5f} per round ({_sigma(dsig, '+')} sigma)")
     if dropped:
         lines.append(f"    (homogeneity test leaves out the decayed {'; '.join(dropped)})")
@@ -399,7 +408,14 @@ def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: st
         notes[v].append(f"lam does not grow linearly with k (fit p = {cur.fit.p:.2g})")
     if not math.isnan(homog_p) and homog_p < P_FLAG:
         notes[v].append(f"lam differs between preparations (p = {homog_p:.2g})")
-    if lag_se > 0 and abs(lag) > LAG_SIGMA * lag_se:
+    if lag_slope:
+        if not (math.isfinite(ls) and math.isfinite(ls_se) and ls_se > 0):
+            blocked[v].append("the next-shot covariance's slope over k could not be computed")
+        elif abs(ls) > LAG_SIGMA * ls_se and abs(ls) > DRIFT_RELEVANT * cur.lam_se:
+            blocked[v].append(f"the next-shot covariance changes with k ({_sigma(ls / ls_se, '+')} sigma, {ls:+.6f} "
+                              f"per round, more than {DRIFT_RELEVANT} of lam's error): bursts or drift faster than the "
+                              "window that grow with k")
+    elif lag_se > 0 and abs(lag) > LAG_SIGMA * lag_se:
         blocked[v].append(f"outcomes correlate across consecutive shots ({_sigma(lag / lag_se, '+')} sigma): "
                           "bursts or drift faster than the window")
     if drift_flag:  # identical copies: their means differ only by drift (and shot noise)
@@ -415,6 +431,7 @@ def _family_lines(settings: Sequence[Setting], bits: Sequence[np.ndarray], v: st
                   "fit_p": cur.fit.p, "y": cur.y, "y_se": cur.se, "zx": cur.zx, "between": cur.between,
                   "between_se": cur.between_se, "instances": cur.instances, "per_preparation": per,
                   "homogeneity_p": homog_p, "lag_cov": lag, "lag_cov_se": lag_se,
+                  **({"lag_slope": ls, "lag_slope_se": ls_se} if lag_slope else {}),
                   "drift": {"slope": d.slope, "slope_se": d.slope_se, "sigma": dsig},
                   "blocked": blocked[v], "notes": notes[v]}
     return cur

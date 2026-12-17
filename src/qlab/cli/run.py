@@ -40,8 +40,9 @@ def cmd_experiment(args) -> int:
               "analysed with the circuits it has", file=sys.stderr)
         return 2
     if getattr(args, "from_run", None) and (getattr(args, "reading", 0) or getattr(args, "reading_qubits", "")
-                                            or getattr(args, "m_state", 0)):
-        print("error: --reading, --reading-qubits and --m-state choose the circuits of a new run; a saved run is "
+                                            or getattr(args, "m_state", 0) or getattr(args, "clean_record", False)):
+        print("error: --reading, --reading-qubits, --m-state and --clean-record choose the circuits of a new run; a "
+              "saved run is "
               "analysed with the circuits it has", file=sys.stderr)
         return 2
     if getattr(args, "shape", False) and not getattr(args, "from_run", None):
