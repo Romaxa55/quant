@@ -59,9 +59,10 @@ def setting_from_name(name: str) -> Setting:
     if m:
         return Setting(f"bellp-{m[1]}", 1, basis=m[2])
     m = re.fullmatch(r"fdnc-(spam|mediated-barrier|mediated|direct|mid-only|twirled|probe|fx-gate-mid|fx-gate|fx-mid"
-                     r"|fx-idle|rx-idle|rx-hm|rx-zm|rx-zq\d+|rs-w0|rs-w1|rs-z0|rs-z1|rc-w0|rc-w1|rc-z0|rc-z1)"
+                     r"|fx-idle|rx-idle|rx-hm|rx-zm|rx-zq\d+|rs-w0|rs-w1|rs-z0|rs-z1|rc-w0|rc-w1|rc-z0|rc-z1"
+                     r"|rd-w0|rd-w1|rd-z0|rd-z1)"
                      r"-k(\d+)-([01])([+-])(?:-t(\d+))?(-iz)?", name)
-    if not m or ((m[1] in ("twirled", "probe", *FACTORIAL) or m[1].startswith(("rx-", "rs-", "rc-")))
+    if not m or ((m[1] in ("twirled", "probe", *FACTORIAL) or m[1].startswith(("rx-", "rs-", "rc-", "rd-")))
                  and m[5] is None):  # always one of its instances
         raise ValueError(f"not an fdnc circuit name: {name!r}")
     if m[6] and m[1] != "twirled":

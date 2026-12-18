@@ -43,7 +43,7 @@ def analyze(settings: Sequence[Setting], bits: Sequence[np.ndarray], triple: Seq
             raise ValueError(f"{s.name}: expected {s.n_clbits} classical bits, got shape {arr.shape}")
     if any(s.factorial for s in settings):
         return _analyze_factorial(settings, bits, triple, window)
-    if any(s.variant.startswith("rc-") for s in settings):
+    if any(s.variant.startswith(("rc-", "rd-")) for s in settings):
         return _analyze_mclean(settings, bits, triple, window)
     if any(s.mstate for s in settings):
         return _analyze_mstate(settings, bits, triple, window)

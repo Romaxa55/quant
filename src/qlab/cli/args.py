@@ -152,6 +152,10 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--clean-record", action="store_true",
                    help="run 11 (docs/kalai/run-11.md), with --m-state: the same circuits named rc-*, the verdict on the "
                         "shots whose record of M equals its state at every reading")
+    f.add_argument("--clean-drop", action="store_true",
+                   help="run 12 (docs/kalai/run-12.md), with --m-state: the same circuits named rd-*, the verdict "
+                        "as in run 11, but a circuit with few clean shots is dropped with its pair instead of "
+                        "blocking its family")
     for name, default, text in (("p2", 0.06, "two-qubit depolarizing per CX"), ("p1", 0.001, "per 1q gate"),
                                 ("readout", 0.05, "readout flip"), ("prep", 0.01, "preparation/reset flip"),
                                 ("idle", 0.02, "idle depolarizing during the mid-circuit measurement"),

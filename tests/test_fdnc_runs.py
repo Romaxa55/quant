@@ -88,6 +88,25 @@ def test_resume_uses_only_jobs_that_ran_this_exact_file():
         match_qi_jobs([_rec(a), _rec(a, batch=2)], exp.circuits, expected)
 
 
+def test_resume_shares_one_string_per_outcome():
+    from qlab.backends import match_qi_jobs
+
+    exp = X.fdnc(TRIPLE, [1, 2])
+    first = exp.circuits[0]
+    twin = next(qc for qc in exp.circuits[1:] if qc.num_clbits == first.num_clbits)
+    raw = tuple(str(v) for v in ("1", "0", "1", "11", "1"))
+    got = match_qi_jobs([_rec(first.name, raw=raw), _rec(twin.name, raw=raw)], exp.circuits,
+                        {qc.name: "ok" for qc in exp.circuits})
+    sa, sb = got.found[first.name].bitstrings, got.found[twin.name].bitstrings
+    assert sa == [format(int(v, 2), f"0{first.num_clbits}b") for v in raw] and sb == sa
+    assert sa[0] is sa[2] is sa[4] is sb[0]  # the same object: memory per outcome, not per shot
+    wide = next(qc for qc in exp.circuits if qc.num_clbits != first.num_clbits)
+    got = match_qi_jobs([_rec(first.name, raw=raw), _rec(wide.name, raw=raw)], exp.circuits,
+                        {qc.name: "ok" for qc in exp.circuits})
+    padded = got.found[wide.name].bitstrings[0]
+    assert padded == format(1, f"0{wide.num_clbits}b") != got.found[first.name].bitstrings[0]  # other width
+
+
 def test_resume_refuses_batches_of_another_plan(monkeypatch):
     from types import SimpleNamespace
 
